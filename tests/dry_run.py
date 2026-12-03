@@ -25,11 +25,25 @@ def stub(method):
     return fake
 
 
-for name in ("update", "batch_update", "append_row", "append_rows", "delete_rows", "clear"):
+for name in ("update", "batch_update", "append_row", "append_rows", "delete_rows", "clear", "add_cols"):
     setattr(gspread.Worksheet, name, stub(name))
+
+
+class _FakeTab:
+    def __getattr__(self, name):
+        return lambda *a, **k: print(f"[DRY new tab].{name} {json.dumps(a, default=str)[:200]}")
+
+
+def fake_add_worksheet(self, title, rows, cols, *args, **kwargs):
+    print(f"[DRY add tab] {title}")
+    return _FakeTab()
+
+
+gspread.Spreadsheet.add_worksheet = fake_add_worksheet
 
 monitor.send_email = lambda subject, body, recipients: print(f"[DRY email to {len(recipients)}] {subject} :: {body}")
 monitor.send_zapier = lambda url, message: print(f"[DRY slack{'' if url else ' (no webhook)'}] {message}")
+monitor.send_to_worker = lambda checks, *args: print(f"[DRY worker ingest] {len(checks)} checks")
 
 if os.environ.get("SMTP_TEST") == "true":
     # Log in to Gmail SMTP and stop -- sends nothing. Tries the STARTTLS

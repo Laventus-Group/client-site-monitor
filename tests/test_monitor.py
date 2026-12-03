@@ -51,6 +51,42 @@ class KeepLastGood(unittest.TestCase):
         self.assertEqual(monitor.keep_last_good((None, None), "2027-01-01"), (None, None))
 
 
+class FakeResponse:
+    def __init__(self, status=200, url="https://example.co.uk/", text="<html>Welcome</html>",
+                 content_type="text/html; charset=utf-8"):
+        self.status_code, self.url, self.text = status, url, text
+        self.headers = {"Content-Type": content_type}
+
+
+class EvaluateResponse(unittest.TestCase):
+    site = {"name": "Example", "url": "https://example.co.uk/", "must_contain": [], "must_not_contain": []}
+
+    def test_ok(self):
+        self.assertEqual(monitor.evaluate_response(self.site, FakeResponse()), (True, "HTTP 200", "ok"))
+
+    def test_http_error(self):
+        self.assertEqual(monitor.evaluate_response(self.site, FakeResponse(503))[:2], (False, "HTTP 503"))
+        self.assertEqual(monitor.evaluate_response(self.site, FakeResponse(503))[2], "http")
+
+    def test_suspended_page(self):
+        r = FakeResponse(url="https://example.co.uk/cgi-sys/suspendedpage.cgi")
+        self.assertEqual(monitor.evaluate_response(self.site, r)[2], "content")
+        r = FakeResponse(text="<h1>This Account has been suspended.</h1>")
+        self.assertFalse(monitor.evaluate_response(self.site, r)[0])
+
+    def test_www_redirect_is_fine_other_domain_is_not(self):
+        self.assertTrue(monitor.evaluate_response(self.site, FakeResponse(url="https://www.example.co.uk/home"))[0])
+        up, detail, kind = monitor.evaluate_response(self.site, FakeResponse(url="https://parked-domains.com/x"))
+        self.assertEqual((up, kind), (False, "content"))
+        self.assertIn("parked-domains.com", detail)
+
+    def test_keywords_case_insensitive(self):
+        site = dict(self.site, must_contain=["welcome"], must_not_contain=["casino"])
+        self.assertTrue(monitor.evaluate_response(site, FakeResponse())[0])
+        self.assertFalse(monitor.evaluate_response(site, FakeResponse(text="<html>Hello</html>"))[0])
+        self.assertFalse(monitor.evaluate_response(site, FakeResponse(text="<html>Welcome to CASINO</html>"))[0])
+
+
 class CleanAppPassword(unittest.TestCase):
     def test_strips_bom_spaces_newline(self):
         self.assertEqual(monitor.clean_app_password("﻿abcd efgh ijkl mnop\n"), "abcdefghijklmnop")

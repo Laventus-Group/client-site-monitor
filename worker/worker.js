@@ -24,8 +24,38 @@ export default {
       return new Response(null, { headers: corsHeaders });
     }
 
+    const path = new URL(request.url).pathname;
+    const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), {
+      status, headers: { ...corsHeaders, "Content-Type": "application/json", ...extra },
+    });
+
+    // Dashboard data: one precomputed row from D1 (rebuilt on every monitor
+    // run), instead of shipping the whole History tab to the browser.
+    if (path === "/summary") {
+      const row = await env.DB.prepare("SELECT json FROM snapshot WHERE id = 1").first();
+      if (!row) return json({ error: "No data yet" }, 503);
+      return new Response(row.json, {
+        headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "public, max-age=30" },
+      });
+    }
+
+    // Called by monitor.py only (shared PROBE_KEY).
+    if (path === "/probe" || path === "/ingest") {
+      if (request.method !== "POST" || !env.PROBE_KEY
+          || request.headers.get("Authorization") !== `Bearer ${env.PROBE_KEY}`) {
+        return json({ error: "Unauthorized" }, 401);
+      }
+      try {
+        const body = await request.json();
+        if (path === "/probe") return json({ results: await probeUrls(body.urls || []) });
+        return json(await ingest(env, body));
+      } catch (e) {
+        return json({ error: e.message }, 500);
+      }
+    }
+
     // Read-only view of what the watchdog sees (never sends anything).
-    if (new URL(request.url).pathname === "/watchdog") {
+    if (path === "/watchdog") {
       try {
         const result = await runWatchdog(env, { dryRun: true });
         return new Response(JSON.stringify(result), {
@@ -108,6 +138,111 @@ export default {
     ctx.waitUntil(runWatchdog(env, { dryRun: false }));
   },
 };
+
+// ---------------------------------------------------------------------------
+// Second check location
+// ---------------------------------------------------------------------------
+// monitor.py asks for this when its own check of a site fails, so a block
+// or network blip on GitHub's side isn't reported as a client outage.
+const PROBE_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-GB,en;q=0.9",
+};
+
+async function probeUrls(urls) {
+  return Promise.all(urls.slice(0, 10).map(async (url) => {
+    if (!/^https?:\/\//i.test(url)) return { url, status: null, error: "Bad URL" };
+    const started = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const r = await fetch(url, { redirect: "follow", signal: controller.signal, headers: PROBE_HEADERS });
+      const ms = Date.now() - started;
+      if (r.body) await r.body.cancel();
+      return { url, status: r.status, ms, finalUrl: r.url };
+    } catch (e) {
+      return { url, status: null, ms: Date.now() - started, error: e.name === "AbortError" ? "Timeout" : (e.name || "Error") };
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// History (D1) + dashboard snapshot
+// ---------------------------------------------------------------------------
+// Tables: checks (raw, 35 days), buckets (30-min rollups, 2 days), daily
+// (per-day rollups, 100 days), snapshot (the dashboard's JSON, one row).
+const SLOT_SECONDS = 1800;
+const RAW_KEEP_DAYS = 35;
+const BUCKET_KEEP_HOURS = 48;
+const DAILY_KEEP_DAYS = 100;
+
+async function ingest(env, body) {
+  const checks = (body.checks || []).filter((c) => c && c.site && Number.isFinite(c.ts));
+  const stmts = [];
+  for (const c of checks) {
+    const down = c.status === "DOWN" ? 1 : 0;
+    const maint = c.status === "MAINT" ? 1 : 0;
+    const ms = Number.isFinite(c.ms) ? Math.round(c.ms) : null;
+    const slot = Math.floor(c.ts / SLOT_SECONDS) * SLOT_SECONDS;
+    const day = new Date(c.ts * 1000).toISOString().slice(0, 10);
+    // INSERT OR IGNORE + the rollups only when the raw row is new, so a
+    // retried ingest can't double-count.
+    stmts.push(env.DB.prepare(
+      "INSERT OR IGNORE INTO checks (site, ts, status, detail, ms) VALUES (?, ?, ?, ?, ?)"
+    ).bind(c.site, c.ts, c.status, String(c.detail || "").slice(0, 300), ms));
+    for (const [table, key] of [["buckets", "slot"], ["daily", "day"]]) {
+      stmts.push(env.DB.prepare(
+        `INSERT INTO ${table} (site, ${key}, checks, down, maint, ms_sum, ms_n)
+         SELECT ?, ?, 1, ?, ?, ?, ? WHERE changes() > 0
+         ON CONFLICT (site, ${key}) DO UPDATE SET
+           checks = checks + 1, down = down + excluded.down, maint = maint + excluded.maint,
+           ms_sum = ms_sum + excluded.ms_sum, ms_n = ms_n + excluded.ms_n`
+      ).bind(c.site, table === "buckets" ? slot : day, down, maint, ms ?? 0, ms === null ? 0 : 1));
+    }
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+
+  const now = Math.floor(Date.now() / 1000);
+  if (body.mode === "full" || body.prune) {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM checks WHERE ts < ?").bind(now - RAW_KEEP_DAYS * 86400),
+      env.DB.prepare("DELETE FROM buckets WHERE slot < ?").bind(now - BUCKET_KEEP_HOURS * 3600),
+      env.DB.prepare("DELETE FROM daily WHERE day < ?").bind(new Date((now - DAILY_KEEP_DAYS * 86400) * 1000).toISOString().slice(0, 10)),
+    ]);
+  }
+
+  if (body.status) await buildSnapshot(env, body, now);
+  return { stored: checks.length };
+}
+
+async function buildSnapshot(env, body, now) {
+  const since24h = Math.floor((now - 86400) / SLOT_SECONDS) * SLOT_SECONDS;
+  const since90d = new Date((now - 90 * 86400) * 1000).toISOString().slice(0, 10);
+  const [b, d] = await env.DB.batch([
+    env.DB.prepare("SELECT site, slot, checks, down, maint, ms_sum, ms_n FROM buckets WHERE slot >= ?").bind(since24h),
+    env.DB.prepare("SELECT site, day, checks, down, maint, ms_sum, ms_n FROM daily WHERE day >= ?").bind(since90d),
+  ]);
+  const avg = (r) => (r.ms_n ? Math.round(r.ms_sum / r.ms_n) : null);
+  const buckets = {};
+  for (const r of b.results) (buckets[r.site] ||= []).push([r.slot, r.checks, r.down, r.maint, avg(r)]);
+  const daily = {};
+  for (const r of d.results) (daily[r.site] ||= []).push([r.day, r.checks, r.down, r.maint, avg(r)]);
+
+  const snapshot = {
+    generatedAt: new Date(now * 1000).toISOString(),
+    slotSeconds: SLOT_SECONDS,
+    status: body.status,
+    incidents: body.incidents || [],
+    maintenance: body.maintenance || [],
+    buckets,  // per site: [slotStart, checks, down, maint, avgMs]  (last 24h)
+    daily,    // per site: [day, checks, down, maint, avgMs]       (last 90 days)
+  };
+  await env.DB.prepare("INSERT OR REPLACE INTO snapshot (id, json, updated_at) VALUES (1, ?, ?)")
+    .bind(JSON.stringify(snapshot), snapshot.generatedAt).run();
+}
 
 // ---------------------------------------------------------------------------
 // Watchdog

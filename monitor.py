@@ -58,16 +58,27 @@ SETTINGS_SHEET_NAME = "Settings"
 HISTORY_SHEET_NAME = "History"
 INCIDENTS_SHEET_NAME = "Incidents"
 
+MAINTENANCE_SHEET_NAME = "Maintenance"
+
 STATUS_HEADERS = [
     "Name", "URL", "Status", "Last Checked (UTC)", "Consecutive Fails",
     "SSL Expiry Date", "SSL Days Left", "Domain Expiry Date", "Domain Days Left",
-    "Alerted Thresholds",
+    "Alerted Thresholds", "Response (ms)", "Slow Streak", "Detail",
 ]
 
-# One row per site per check, used to power the Incidents page and per-site
-# uptime %/history bar on the dashboard. Pruned back to HISTORY_RETENTION_DAYS
-# once a day (during "full" mode runs) so the sheet doesn't grow forever.
-HISTORY_HEADERS = ["Name", "Timestamp (UTC)", "Status", "Detail"]
+# Optional per-site columns on the Monitors tab (added to the header row
+# automatically if missing; blank = feature off for that site).
+MONITOR_OPTIONAL_HEADERS = ["Must Contain", "Must Not Contain", "Slow Above (ms)"]
+
+MAINTENANCE_HEADERS = [
+    "Site (exact name, or ALL)", "Start (UK time, YYYY-MM-DD HH:MM)",
+    "End (UK time, YYYY-MM-DD HH:MM)", "Note",
+]
+
+# One row per site per check -- a human-readable log in the Sheet. The
+# dashboard's history now comes from the Worker's D1 database instead.
+# Pruned back to HISTORY_RETENTION_DAYS once a day (in "full" mode).
+HISTORY_HEADERS = ["Name", "Timestamp (UTC)", "Status", "Detail", "Response (ms)"]
 HISTORY_RETENTION_DAYS = 35
 
 # One row per outage. Opened when a site first goes DOWN, closed when it
@@ -88,13 +99,13 @@ CHECK_MODE = os.environ.get("CHECK_MODE", "full")  # "uptime" or "full"
 # (e.g. jacksonelectrical.co.uk, not just electrical.co.uk)
 UK_SLDS = {"co.uk", "org.uk", "gov.uk", "ac.uk", "net.uk", "sch.uk", "me.uk"}
 
-# check_http() retry tuning: a few attempts with a short pause, so a single
+# fetch_site() retry tuning: a few attempts with a short pause, so a single
 # dropped connection/DNS hiccup on our end doesn't trigger a false DOWN
 # alert that would've self-resolved by the next cycle anyway.
 HTTP_CHECK_ATTEMPTS = 3
 HTTP_RETRY_DELAY_SECONDS = 5
 
-# Detail string check_http() returns for a SiteGround bot-block (counted as
+# Detail string check_site() returns for a SiteGround bot-block (counted as
 # UP). main() and the dashboard both key off this exact text.
 SG_BLOCK_DETAIL = "HTTP 403 (SiteGround bot block)"
 
@@ -111,6 +122,33 @@ UPTIMEROBOT_MONITOR_IDS = {
 # Minimum pause between two RDAP queries to the same registry server.
 # Nominet starts refusing connections after ~8 back-to-back lookups.
 RDAP_MIN_GAP_SECONDS = 3
+
+# Cloudflare Worker: second check location + D1 history store. If either env
+# var is missing, the monitor still works -- just without confirmation and
+# without sending history to the dashboard.
+WORKER_URL = os.environ.get("WORKER_URL", "https://client-site-monitor-worker.john-7d8.workers.dev")
+PROBE_KEY = os.environ.get("PROBE_KEY", "")
+
+# Response time above this (unless the site sets "Slow Above (ms)") counts
+# as slow; SLOW_STREAK_ALERT slow checks in a row (15 min) posts a quiet note.
+DEFAULT_SLOW_MS = 10000
+SLOW_STREAK_ALERT = 3
+
+# Text that only appears on a host's "account suspended" placeholder page.
+SUSPENDED_MARKERS = (
+    "/cgi-sys/suspendedpage", "this account has been suspended",
+    "account suspended", "this website is currently suspended",
+)
+
+BROWSER_HEADERS = {
+    # A realistic browser UA -- some WAFs (Wordfence, Cloudflare bot rules)
+    # return 403 to anything that self-identifies as a bot/monitor.
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/126.0.0.0 Safari/537.36"),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-GB,en;q=0.9",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +196,36 @@ def ensure_worksheets(spreadsheet):
         ws = spreadsheet.add_worksheet(title=INCIDENTS_SHEET_NAME, rows=500, cols=len(INCIDENTS_HEADERS))
         ws.append_row(INCIDENTS_HEADERS)
 
+    if MAINTENANCE_SHEET_NAME not in titles:
+        ws = spreadsheet.add_worksheet(title=MAINTENANCE_SHEET_NAME, rows=100, cols=len(MAINTENANCE_HEADERS))
+        ws.append_row(MAINTENANCE_HEADERS)
+
+    # Columns added after the tabs were first created: extend header rows
+    # (never reorder or overwrite headers someone already has).
+    extend_header_row(spreadsheet.worksheet(STATUS_SHEET_NAME), STATUS_HEADERS)
+    extend_header_row(spreadsheet.worksheet(HISTORY_SHEET_NAME), HISTORY_HEADERS)
+    extend_header_row(spreadsheet.worksheet(MONITORS_SHEET_NAME), MONITOR_OPTIONAL_HEADERS)
+
+
+def extend_header_row(ws, wanted):
+    """Appends any header in `wanted` that row 1 doesn't have yet."""
+    current = [h.strip() for h in ws.row_values(1)]
+    missing = [h for h in wanted if h not in current]
+    if not missing:
+        return
+    start = len(current) + 1
+    if ws.col_count < start + len(missing) - 1:
+        ws.add_cols(start + len(missing) - 1 - ws.col_count)
+    ws.update(range_name=gspread.utils.rowcol_to_a1(1, start), values=[missing])
+    print(f"{ws.title}: added column(s) {', '.join(missing)}")
+
+
+def _int_or_none(value):
+    try:
+        return int(str(value).replace(",", "").strip())
+    except ValueError:
+        return None
+
 
 def load_monitors(spreadsheet):
     ws = spreadsheet.worksheet(MONITORS_SHEET_NAME)
@@ -169,8 +237,43 @@ def load_monitors(spreadsheet):
         if not name or not url:
             continue
         enabled = str(row.get("Enabled", "TRUE")).strip().upper() != "FALSE"
-        monitors.append({"name": name, "url": url, "enabled": enabled})
+        monitors.append({
+            "name": name, "url": url, "enabled": enabled,
+            # Several phrases can be separated with ";" -- all must match.
+            "must_contain": [p.strip() for p in str(row.get("Must Contain", "")).split(";") if p.strip()],
+            "must_not_contain": [p.strip() for p in str(row.get("Must Not Contain", "")).split(";") if p.strip()],
+            "slow_ms": _int_or_none(row.get("Slow Above (ms)", "")) or DEFAULT_SLOW_MS,
+        })
     return monitors  # disabled ones included; main() filters them
+
+
+def load_maintenance(spreadsheet, now_utc):
+    """Names of sites in a maintenance window right now ("ALL" = every
+    site), plus every window that hasn't ended yet (for the dashboard)."""
+    try:
+        ws = spreadsheet.worksheet(MAINTENANCE_SHEET_NAME)
+    except gspread.WorksheetNotFound:
+        return set(), []
+    uk = ZoneInfo("Europe/London")
+    active, windows = set(), []
+    for row in ws.get_all_values()[1:]:
+        row = (row + [""] * 4)[:4]
+        site, start_s, end_s, note = (c.strip() for c in row)
+        if not site:
+            continue
+        try:
+            start = datetime.strptime(start_s, "%Y-%m-%d %H:%M").replace(tzinfo=uk)
+            end = datetime.strptime(end_s, "%Y-%m-%d %H:%M").replace(tzinfo=uk)
+        except ValueError:
+            print(f"Maintenance row for '{site}' skipped: dates must look like 2026-12-24 22:00")
+            continue
+        if end <= now_utc:
+            continue
+        windows.append({"site": site, "start": start.astimezone(timezone.utc).isoformat(),
+                        "end": end.astimezone(timezone.utc).isoformat(), "note": note})
+        if start <= now_utc:
+            active.add(site)
+    return active, windows
 
 
 def load_alert_emails(spreadsheet):
@@ -330,7 +433,7 @@ def build_http_session():
 
     Note: this urllib3-level Retry does NOT reliably cover DNS-resolution
     failures -- those raise immediately and bypass it. That's why
-    check_http() below has its own retry loop on top of this; the two work
+    fetch_site() below has its own retry loop on top of this; the two work
     together rather than one replacing the other.
     """
     session = requests.Session()
@@ -398,39 +501,106 @@ def check_uptimerobot(monitor_id):
         return False, f"UptimeRobot check failed: {type(e).__name__}"
 
 
-def check_http(url, session):
-    """Returns (is_up, detail_string).
-
-    Retries a few times (short pause between attempts) before giving up on
-    a site. Added because a single dropped connection/DNS hiccup on our end
-    -- not the target site -- was being recorded as a failed check,
-    triggering false DOWN alerts that self-resolved by the next 5-minute
-    cycle.
-    """
-    last_detail = "Unknown error"
+def fetch_site(url, session):
+    """GETs the page, retrying connection-level failures a few times (a
+    single dropped connection/DNS hiccup on our side used to raise false
+    DOWN alerts). Returns the Response, or the last exception's name."""
+    last_error = "Unknown error"
     for attempt in range(1, HTTP_CHECK_ATTEMPTS + 1):
         try:
-            r = session.get(
-                url, timeout=(5, 15), allow_redirects=True,
-                headers={
-                    # A realistic browser UA -- some WAFs (Wordfence, Cloudflare
-                    # bot rules) return 403 to anything that self-identifies as a
-                    # bot/monitor, causing false DOWN alerts (seen on MZR).
-                    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                   "AppleWebKit/537.36 (KHTML, like Gecko) "
-                                   "Chrome/126.0.0.0 Safari/537.36"),
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "en-GB,en;q=0.9",
-                },
-            )
-            if r.status_code == 403 and r.headers.get("X-SG-CDN"):
-                return check_siteground_403(url)
-            return r.status_code < 400, f"HTTP {r.status_code}"
+            return session.get(url, timeout=(5, 15), allow_redirects=True, headers=BROWSER_HEADERS)
         except requests.RequestException as e:
-            last_detail = type(e).__name__
+            last_error = type(e).__name__
             if attempt < HTTP_CHECK_ATTEMPTS:
                 time.sleep(HTTP_RETRY_DELAY_SECONDS)
-    return False, last_detail
+    return last_error
+
+
+def response_ms(r):
+    """Time to response headers, summed over any redirects."""
+    total = r.elapsed.total_seconds() + sum(h.elapsed.total_seconds() for h in r.history)
+    return int(total * 1000)
+
+
+def evaluate_response(m, r):
+    """Returns (is_up, detail, kind). kind is "ok", "http" (4xx/5xx) or
+    "content" (page loaded but is wrong: suspended, redirected away,
+    keyword rule failed). Content failures are never overridden by the
+    second-location check -- the page really is wrong."""
+    if r.status_code >= 400:
+        return False, f"HTTP {r.status_code}", "http"
+
+    text = r.text[:500_000].lower() if "html" in r.headers.get("Content-Type", "html") else ""
+    if any(marker in text or marker in r.url.lower() for marker in SUSPENDED_MARKERS):
+        return False, "Host's 'account suspended' page", "content"
+
+    expected = get_registrable_domain(get_hostname(m["url"]).lower())
+    landed = get_registrable_domain(get_hostname(r.url).lower())
+    if landed != expected:
+        return False, f"Redirects to another domain ({landed})", "content"
+
+    for phrase in m.get("must_contain", []):
+        if phrase.lower() not in text:
+            return False, f'Expected text missing: "{phrase}"', "content"
+    for phrase in m.get("must_not_contain", []):
+        if phrase.lower() in text:
+            return False, f'Unwanted text found: "{phrase}"', "content"
+
+    return True, f"HTTP {r.status_code}", "ok"
+
+
+def probe_from_worker(url):
+    """Second opinion from Cloudflare's network (a different provider and
+    location from GitHub). Returns (is_up, detail, ms) or None if the probe
+    itself couldn't be reached -- in which case we fall back to our own
+    result rather than guess."""
+    if not PROBE_KEY:
+        return None
+    try:
+        r = requests.post(f"{WORKER_URL}/probe", json={"urls": [url]}, timeout=30,
+                          headers={"Authorization": f"Bearer {PROBE_KEY}"})
+        r.raise_for_status()
+        res = r.json()["results"][0]
+    except (requests.RequestException, ValueError, KeyError, IndexError) as e:
+        print(f"Second-location probe unavailable: {type(e).__name__}")
+        return None
+    status = res.get("status")
+    if status is None:
+        return False, res.get("error") or "Unreachable", res.get("ms")
+    return status < 400, f"HTTP {status}", res.get("ms")
+
+
+def check_site(m, session):
+    """Returns (is_up, detail, ms).
+
+    A failure is only accepted if Cloudflare's network sees it too: a 403
+    from one host's firewall to GitHub's IP range (seen across four Krystal
+    sites at once on 1 Dec 2026) or a network blip on GitHub's side isn't a
+    client outage. Pages that load but are wrong (suspended, keyword rules)
+    are failures regardless of where they're checked from.
+    """
+    url = m["url"]
+    r = fetch_site(url, session)
+    if isinstance(r, str):
+        is_up, detail, kind, ms = False, r, "network", None
+    else:
+        if r.status_code == 403 and r.headers.get("X-SG-CDN"):
+            is_up, detail = check_siteground_403(url)
+            return is_up, detail, response_ms(r)
+        ms = response_ms(r)
+        is_up, detail, kind = evaluate_response(m, r)
+
+    if is_up or kind == "content":
+        return is_up, detail, ms
+
+    second = probe_from_worker(url)
+    if second is None:
+        return False, detail, ms
+    cf_up, cf_detail, cf_ms = second
+    if cf_up:
+        print(f"{m['name']}: GitHub saw {detail}, Cloudflare saw {cf_detail} -- counted as UP")
+        return True, f"{cf_detail} (from Cloudflare; GitHub got {detail})", cf_ms
+    return False, f"{detail} (Cloudflare: {cf_detail})", ms
 
 
 def check_ssl_expiry(url):
@@ -585,46 +755,79 @@ def main():
     spreadsheet = gc.open_by_key(SPREADSHEET_ID)
     ensure_worksheets(spreadsheet)
 
+    now = datetime.now(timezone.utc)
     recipients = load_alert_emails(spreadsheet)
     status_ws, previous = load_previous_status(spreadsheet)
     history_ws = spreadsheet.worksheet(HISTORY_SHEET_NAME)
     incidents_ws, open_incidents = load_open_incidents(spreadsheet)
     all_monitors = load_monitors(spreadsheet)
     monitors = [m for m in all_monitors if m["enabled"]]
-    http_session = build_http_session()
+    in_maintenance, maintenance_windows = load_maintenance(spreadsheet, now)
 
-    down_webhook = os.environ.get("ZAPIER_WEBHOOK_DOWNTIME")
-    expiry_webhook = os.environ.get("ZAPIER_WEBHOOK_EXPIRY")
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    # UK local time, used only in alert messages (Slack/email). The Sheet
-    # stays in UTC so duration calculations are unaffected by clock changes.
-    uk_time_str = datetime.now(ZoneInfo("Europe/London")).strftime("%Y-%m-%d %H:%M %Z")
-    history_rows = []
-    status_updates = []   # existing Status rows, written in one batch at the end
-    status_appends = []   # first-run sites, appended in one call at the end
+    ctx = {
+        "previous": previous,
+        "open_incidents": open_incidents,
+        "incidents_ws": incidents_ws,
+        "http_session": build_http_session(),
+        "recipients": recipients,
+        "down_webhook": os.environ.get("ZAPIER_WEBHOOK_DOWNTIME"),
+        "expiry_webhook": os.environ.get("ZAPIER_WEBHOOK_EXPIRY"),
+        "now": now,
+        "now_str": now.strftime("%Y-%m-%d %H:%M UTC"),
+        # UK local time, only for alert messages. The Sheet stays in UTC so
+        # durations are unaffected by clock changes.
+        "uk_time_str": now.astimezone(ZoneInfo("Europe/London")).strftime("%Y-%m-%d %H:%M %Z"),
+        "in_maintenance": in_maintenance,
+        "history_rows": [],
+        "checks": [],          # same data as history_rows, for the Worker/D1
+        "status_updates": [],  # existing Status rows, written in one batch at the end
+        "status_appends": [],  # first-run sites, appended in one call at the end
+    }
 
     for m in monitors:
         try:
-            process_site(m, previous, open_incidents, incidents_ws, http_session,
-                         recipients, down_webhook, expiry_webhook, now_str, uk_time_str,
-                         history_rows, status_updates, status_appends)
+            process_site(m, ctx)
         except Exception as e:
             # One bad site (odd Sheet value, unexpected exception in a check)
             # must not stop every other site from being checked.
             print(f"{m['name']}: check failed with {type(e).__name__}: {e}")
 
-    if status_updates:
-        status_ws.batch_update(status_updates)
-    if status_appends:
-        status_ws.append_rows(status_appends)
-    if history_rows:
-        history_ws.append_rows(history_rows)
+    if ctx["status_updates"]:
+        status_ws.batch_update(ctx["status_updates"])
+    if ctx["status_appends"]:
+        status_ws.append_rows(ctx["status_appends"])
+    if ctx["history_rows"]:
+        history_ws.append_rows(ctx["history_rows"])
 
     cleanup_inactive_sites(all_monitors, previous, status_ws, incidents_ws, open_incidents)
 
     if CHECK_MODE == "full":
         prune_history(spreadsheet)
         prune_incidents(spreadsheet)
+
+    send_to_worker(ctx["checks"], status_ws, incidents_ws, maintenance_windows)
+
+
+def send_to_worker(checks, status_ws, incidents_ws, maintenance_windows):
+    """Hands this run's results to the Worker, which stores them in D1 and
+    rebuilds the dashboard's summary. Best effort: a failure here never
+    affects checking or alerting."""
+    if not PROBE_KEY:
+        return
+    payload = {
+        "mode": CHECK_MODE,
+        "checks": checks,
+        "status": status_ws.get_all_records(),
+        "incidents": incidents_ws.get_all_records(),
+        "maintenance": maintenance_windows,
+    }
+    try:
+        r = requests.post(f"{WORKER_URL}/ingest", json=payload, timeout=60,
+                          headers={"Authorization": f"Bearer {PROBE_KEY}"})
+        r.raise_for_status()
+        print(f"Dashboard data updated ({len(checks)} checks stored)")
+    except requests.RequestException as e:
+        print(f"Dashboard data update failed: {type(e).__name__}: {e}")
 
 
 def cleanup_inactive_sites(all_monitors, previous, status_ws, incidents_ws, open_incidents):
@@ -658,69 +861,100 @@ def cleanup_inactive_sites(all_monitors, previous, status_ws, incidents_ws, open
         print(f"{name}: removed from Status (no longer in Monitors)")
 
 
-def process_site(m, previous, open_incidents, incidents_ws, http_session,
-                 recipients, down_webhook, expiry_webhook, now_str, uk_time_str,
-                 history_rows, status_updates, status_appends):
+def alert(ctx, webhook_key, subject, msg, email=True):
+    send_zapier(ctx[webhook_key], msg)
+    if email:
+        send_email(subject, msg, ctx["recipients"])
+
+
+def process_site(m, ctx):
     name, url = m["name"], m["url"]
-    prev_row, prev = previous.get(name, (None, {}))
+    prev_row, prev = ctx["previous"].get(name, (None, {}))
     is_first_run = prev_row is None
+    open_incidents = ctx["open_incidents"]
+    now_str, uk_time_str = ctx["now_str"], ctx["uk_time_str"]
+    maintenance = name in ctx["in_maintenance"] or "ALL" in ctx["in_maintenance"]
 
     prev_status = prev.get("Status", "")
-    prev_fails = int(prev.get("Consecutive Fails") or 0)
-    prev_alerted = str(prev.get("Alerted Thresholds") or "")
+    prev_fails = _int_or_none(prev.get("Consecutive Fails") or 0) or 0
+    prev_slow = _int_or_none(prev.get("Slow Streak") or 0) or 0
+    alerted = set(t for t in str(prev.get("Alerted Thresholds") or "").split(",") if t)
     prev_ssl_days = prev.get("SSL Days Left")
     prev_domain_days = prev.get("Domain Days Left")
 
     # --- Uptime check (every run) ---
     if name in UPTIMEROBOT_MONITOR_IDS:
         is_up, detail = check_uptimerobot(UPTIMEROBOT_MONITOR_IDS[name])
+        ms = None
     else:
-        is_up, detail = check_http(url, http_session)
-    if is_up:
+        is_up, detail, ms = check_site(m, ctx["http_session"])
+
+    if maintenance:
+        # Checked and recorded, but no alerts and it doesn't count as down.
         fails = 0
-        new_status = "UP"
+        new_status = "MAINTENANCE"
+        history_status = "MAINT"
+    elif is_up:
+        fails = 0
+        new_status = history_status = "UP"
     else:
         fails = prev_fails + 1
         # Require 2 consecutive failures before calling it DOWN, so a
         # single network blip doesn't trigger a false alarm.
-        new_status = "DOWN" if fails >= 2 else (prev_status or "UP")
+        new_status = "DOWN" if fails >= 2 else (prev_status if prev_status in ("UP", "DOWN") else "UP")
+        history_status = new_status
 
-    history_rows.append([name, now_str, new_status, detail])
+    ctx["history_rows"].append([name, now_str, history_status, detail, ms if ms is not None else ""])
+    ctx["checks"].append({"site": name, "ts": int(ctx["now"].timestamp()),
+                          "status": history_status, "detail": detail, "ms": ms})
 
-    if not is_first_run:
+    if not is_first_run and not maintenance:
         if prev_status != "DOWN" and new_status == "DOWN":
-            msg = (f"<!here> \U0001F534 DOWN: {name} ({url}) is unreachable -- {detail}. "
+            msg = (f"<!here> \U0001F534 DOWN: {name} ({url}) -- {detail}. "
                    f"Detected: {uk_time_str}")
-            send_zapier(down_webhook, msg)
-            send_email(f"[Site Monitor] DOWN: {name}", msg, recipients)
-            # Open an incident record (if one isn't already open)
+            alert(ctx, "down_webhook", f"[Site Monitor] DOWN: {name}", msg)
             if name not in open_incidents:
-                incidents_ws.append_row([name, now_str, "", "", detail])
+                ctx["incidents_ws"].append_row([name, now_str, "", "", detail])
         elif prev_status == "DOWN" and new_status == "UP":
-            msg = f"✅ RECOVERED: {name} ({url}) is back up as of {uk_time_str}"
-            send_zapier(down_webhook, msg)
-            send_email(f"[Site Monitor] Recovered: {name}", msg, recipients)
-            # Close the open incident record
-            if name in open_incidents:
-                row_num, start_str = open_incidents.pop(name)
-                close_incident(incidents_ws, row_num, start_str, now_str)
+            msg = f"âœ… RECOVERED: {name} ({url}) is back up as of {uk_time_str}"
+            alert(ctx, "down_webhook", f"[Site Monitor] Recovered: {name}", msg)
         elif prev_status == "DOWN" and new_status == "DOWN":
-            # Still down from a previous run -- send a periodic reminder
-            # rather than staying silent for the whole outage.
+            # Periodic reminder rather than staying silent for the whole outage.
             if fails >= 2 and (fails - 2) % STILL_DOWN_REPEAT_EVERY == 0:
-                # Time it from the incident's start, not fails x 5 min:
+                # Timed from the incident's start, not fails x 5 min:
                 # delayed or skipped runs would make that undercount.
                 down_for = "a while"
                 if name in open_incidents:
                     try:
                         start = datetime.strptime(open_incidents[name][1], "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
-                        down_for = format_duration(datetime.now(timezone.utc) - start)
+                        down_for = format_duration(ctx["now"] - start)
                     except ValueError:
                         pass
-                msg = (f"<!here> \U0001F534 STILL DOWN: {name} ({url}) has been unreachable "
+                msg = (f"<!here> \U0001F534 STILL DOWN: {name} ({url}) has been down "
                        f"for {down_for} -- {detail}")
-                send_zapier(down_webhook, msg)
-                send_email(f"[Site Monitor] Still down: {name}", msg, recipients)
+                alert(ctx, "down_webhook", f"[Site Monitor] Still down: {name}", msg)
+
+    # Close the incident once the site is up (also quietly at the end of a
+    # maintenance window it was down going into).
+    if is_up and name in open_incidents and (new_status == "UP" or maintenance):
+        row_num, start_str = open_incidents.pop(name)
+        close_incident(ctx["incidents_ws"], row_num, start_str, now_str)
+
+    # --- Slow responses: quiet Slack note (no @here, no email) ---
+    slow = is_up and ms is not None and ms > m.get("slow_ms", DEFAULT_SLOW_MS)
+    slow_streak = prev_slow + 1 if slow else 0
+    if not maintenance and not is_first_run:
+        if slow_streak >= SLOW_STREAK_ALERT and "slow" not in alerted:
+            alert(ctx, "down_webhook", "", (
+                f"\U0001F422 SLOW: {name} ({url}) has taken over "
+                f"{m.get('slow_ms', DEFAULT_SLOW_MS) / 1000:g}s to respond for "
+                f"{slow_streak * 5} minutes (latest {ms / 1000:.1f}s). It is up, just slow."), email=False)
+            alerted.add("slow")
+        elif slow_streak == 0 and "slow" in alerted and is_up:
+            alert(ctx, "down_webhook", "", (
+                f"{name} ({url}) is responding normally again "
+                f"({ms / 1000:.1f}s) as of {uk_time_str}"), email=False)
+            alerted.discard("slow")
 
     # --- SSL / domain expiry checks (only in "full" mode, once a day) ---
     if CHECK_MODE == "full":
@@ -730,24 +964,22 @@ def process_site(m, previous, open_incidents, incidents_ws, http_session,
         ssl_date, ssl_days = prev.get("SSL Expiry Date"), prev_ssl_days
         domain_date, domain_days = prev.get("Domain Expiry Date"), prev_domain_days
 
-    alerted = set(t for t in prev_alerted.split(",") if t)
-
     # SiteGround bot-block notices: one quiet Slack message (no @here, no
     # email) when a block starts and one when it lifts. The "sgblock"
     # token in Alerted Thresholds remembers we're mid-block between runs.
     if detail == SG_BLOCK_DETAIL:
         if "sgblock" not in alerted:
             if not is_first_run:
-                send_zapier(down_webhook, (
+                alert(ctx, "down_webhook", "", (
                     f"\U0001F7E0 BLOCKED: {name} ({url}) is being blocked by its host's "
                     f"bot protection (SiteGround) -- the site is up, this is not an "
-                    f"outage. Detected: {uk_time_str}"))
+                    f"outage. Detected: {uk_time_str}"), email=False)
             alerted.add("sgblock")
     elif "sgblock" in alerted:
         if is_up:
-            send_zapier(down_webhook, (
+            alert(ctx, "down_webhook", "", (
                 f"{name} ({url}) is no longer being blocked by its host's "
-                f"bot protection as of {uk_time_str}"))
+                f"bot protection as of {uk_time_str}"), email=False)
         alerted.discard("sgblock")
 
     if CHECK_MODE == "full":
@@ -773,10 +1005,9 @@ def process_site(m, previous, open_incidents, incidents_ws, http_session,
             crossed = [t for t in EXPIRY_THRESHOLDS
                        if days_left <= t and f"{label}{t}" not in alerted]
             if crossed and not is_first_run:
-                msg = (f"⏰ EXPIRY WARNING: {name} ({url}) {label.upper()} "
+                msg = (f"â° EXPIRY WARNING: {name} ({url}) {label.upper()} "
                        f"expires in {days_left} days ({date_str})")
-                send_zapier(expiry_webhook, msg)
-                send_email(f"[Site Monitor] {label.upper()} expiry warning: {name}", msg, recipients)
+                alert(ctx, "expiry_webhook", f"[Site Monitor] {label.upper()} expiry warning: {name}", msg)
             alerted.update(f"{label}{t}" for t in crossed)
 
     row_data = [
@@ -784,14 +1015,16 @@ def process_site(m, previous, open_incidents, incidents_ws, http_session,
         ssl_date or "", ssl_days if ssl_days not in (None, "") else "",
         domain_date or "", domain_days if domain_days not in (None, "") else "",
         ",".join(sorted(alerted)),
+        ms if ms is not None else "", slow_streak, detail,
     ]
 
     if prev_row:
-        status_updates.append({"range": f"A{prev_row}:J{prev_row}", "values": [row_data]})
+        ctx["status_updates"].append({"range": f"A{prev_row}:M{prev_row}", "values": [row_data]})
     else:
-        status_appends.append(row_data)
+        ctx["status_appends"].append(row_data)
 
-    print(f"{name}: {new_status} (SSL {ssl_days if ssl_days not in (None, '') else '-'}d, "
+    print(f"{name}: {new_status} {detail} {ms if ms is not None else '-'}ms "
+          f"(SSL {ssl_days if ssl_days not in (None, '') else '-'}d, "
           f"Domain {domain_days if domain_days not in (None, '') else '-'}d)")
 
 
