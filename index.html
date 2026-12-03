@@ -215,14 +215,14 @@ const REFRESH_MS = 60 * 1000;
 const CHECK_EVERY_MIN = 5;      // how often monitor.py runs
 const STALE_AFTER_MIN = 60;     // no check for this long = "Stale"
 const SLOW_STREAK_SHOW = 3;     // matches SLOW_STREAK_ALERT in monitor.py
-const INCIDENT_LOG_DAYS = 35;   // matches HISTORY_RETENTION_DAYS in monitor.py
+const INCIDENT_LOG_DAYS = 35;   // incidents in /summary (main page); site pages get a year from /site
 const UNKNOWN_DETAIL = "UptimeRobot monitor paused -- status unknown";
 
 let data = null, lastGoodLoad = null;
 const pref = (k, d) => localStorage.getItem("csm." + k) || d;
 const setPref = (k, v) => localStorage.setItem("csm." + k, v);
 let range = pref("range", "24h"), filter = pref("filter", "all"), sortBy = pref("sort", "status"), query = "";
-let pageBar = "24h", pageChart = "24h";
+let pageBar = "24h", pageChart = "24h", showAllEvents = false;
 const openSites = new Set();
 const siteCache = new Map();    // name -> {at, body}
 
@@ -344,18 +344,30 @@ function bar(site, rng, opts = {}) {
 
 // ---------- incidents ----------
 let incCache = null, incFor = null;
+const parseIncidents = rows => (rows || []).map(r => ({
+  name: r["Name"], start: parseTs(r["Start (UTC)"]), end: parseTs(r["End (UTC)"]), detail: r["Detail"],
+})).filter(i => i.name && i.start).sort((a, b) => b.start - a.start);
 function incidents() {
   if (incFor === data) return incCache;
-  incFor = data;
-  incCache = (data.incidents || []).map(r => ({
-    name: r["Name"], start: parseTs(r["Start (UTC)"]), end: parseTs(r["End (UTC)"]), detail: r["Detail"],
-  })).filter(i => i.name && i.start).sort((a, b) => b.start - a.start);
+  incFor = data; incCache = parseIncidents(data.incidents);
   return incCache;
 }
-function incStats(site, fromMs) {
-  const list = incidents().filter(i => i.name === site && (i.end || Date.now()) > fromMs);
-  const lens = list.map(i => (i.end || Date.now()) - Math.max(i.start, fromMs));
-  return { n: list.length, longest: lens.length ? Math.max(...lens) : 0, total: lens.reduce((a, b) => a + b, 0),
+// One site's incidents: a year from /site once loaded, else the summary's 35 days.
+function siteIncidents(name, detail) {
+  if (detail && detail.incidents) return detail._inc || (detail._inc = parseIncidents(detail.incidents));
+  return incidents().filter(i => i.name === name);
+}
+function incStats(list, fromMs) {
+  const now = Date.now();
+  list = list.filter(i => (i.end || now) > fromMs);
+  const lens = list.map(i => (i.end || now) - Math.max(i.start, fromMs));
+  // Downtime is the union of incident spans, so overlapping duplicates
+  // (two monitors were running for a while) aren't counted twice.
+  const spans = list.map(i => [Math.max(+i.start, fromMs), +(i.end || now)]).sort((a, b) => a[0] - b[0]);
+  let total = 0, cs = null, ce = null;
+  spans.forEach(([s, e]) => { if (ce === null || s > ce) { if (ce !== null) total += ce - cs; cs = s; ce = e; } else ce = Math.max(ce, e); });
+  if (ce !== null) total += ce - cs;
+  return { n: list.length, longest: lens.length ? Math.max(...lens) : 0, total,
            mttr: lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0 };
 }
 
@@ -708,16 +720,23 @@ function viewSite(name, detail) {
     ["Last 365 days", merge(daily), now - 365 * 86400000],
   ];
   const firstDay = daily.length ? daily[0][0] : null;
-  html += `<div class="card sec"><div class="sec-head"><h3>Availability</h3><span class="small faint">Downtime is counted in ${CHECK_EVERY_MIN}-minute checks; maintenance windows don't count.${firstDay ? ` History from ${esc(firstDay)}.` : ""}</span></div>
+  const sInc = siteIncidents(name, detail);
+  const incDays = detail && detail.incidents ? 400 : INCIDENT_LOG_DAYS;
+  html += `<div class="card sec"><div class="sec-head"><h3>Availability</h3><span class="small faint">Uptime and downtime are worked out from incident start and end times; maintenance windows don't count.${firstDay ? ` History from ${esc(firstDay)}.` : ""}</span></div>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Period</th><th class="r">Uptime</th><th class="r">Downtime</th><th class="r">Incidents</th><th class="r">Longest</th><th class="r">Avg response</th></tr></thead><tbody>
     ${win.map(([label, m, fromMs]) => {
-      const inLog = fromMs >= now - INCIDENT_LOG_DAYS * 86400000, s = incStats(name, fromMs);
-      return `<tr><td>${label}</td><td class="r"><b class="${m.uptime != null && m.uptime < 99.9 ? "t-down" : m.uptime != null ? "t-up" : ""}">${pct(m.uptime)}</b></td>
-        <td class="r">${m.checks ? (m.down ? "≈ " + dur(m.downMin * 60000) : "none") : "—"}</td>
-        <td class="r">${inLog ? s.n : `<span class="faint" title="The incident log keeps ${INCIDENT_LOG_DAYS} days">${s.n}+</span>`}</td>
+      const s = incStats(sInc, fromMs), inLog = fromMs >= now - incDays * 86400000;
+      // With the full incident log, uptime/downtime come from incident times
+      // (exact, and older than the check history). Otherwise from check counts.
+      const useInc = detail && detail.incidents && m.checks;
+      const up = useInc ? (1 - s.total / (now - fromMs)) * 100 : m.uptime;
+      const down = useInc ? (s.total ? dur(s.total) : "none") : m.checks ? (m.down ? "≈ " + dur(m.downMin * 60000) : "none") : "—";
+      return `<tr><td>${label}</td><td class="r"><b class="${up != null && up < 99.9 ? "t-down" : up != null ? "t-up" : ""}">${pct(up)}</b></td>
+        <td class="r">${down}</td>
+        <td class="r">${inLog ? s.n : `<span class="faint" title="Still loading the full incident history">${s.n}+</span>`}</td>
         <td class="r">${s.n ? dur(s.longest) : "—"}</td><td class="r">${fmtMs(m.avg)}</td></tr>`;
     }).join("")}</tbody></table></div>
-    ${(() => { const s = incStats(name, now - INCIDENT_LOG_DAYS * 86400000); return s.n ? `<div class="statline"><div><b>${dur(s.mttr)}</b>average time to recover</div><div><b>${dur((INCIDENT_LOG_DAYS * 86400000 - s.total) / s.n)}</b>average time between incidents</div><div><b>${s.n}</b>incidents in ${INCIDENT_LOG_DAYS} days</div></div>` : ""; })()}
+    ${(() => { const s = incStats(sInc, now - 90 * 86400000); return s.n ? `<div class="statline"><div><b>${dur(s.mttr)}</b>average time to recover (90 days)</div><div><b>${dur((90 * 86400000 - s.total) / s.n)}</b>average time between incidents (90 days)</div><div><b>${sInc.length}</b>incidents on record${sInc.length ? ` since ${uk(sInc[sInc.length - 1].start, { day: "numeric", month: "short", year: "numeric" })}` : ""}</div></div>` : ""; })()}
   </div>`;
 
   // Response time chart
@@ -762,9 +781,22 @@ function viewSite(name, detail) {
         : `<div class="small muted">Nothing planned. Add a window in the Sheet's Maintenance tab to pause alerts for this site.</div>`}
     </div></div>`;
 
+  // Status changes (Uptime Kuma's "important events"), last 35 days of raw checks
+  const EV = { down: ["down", "Went down"], up: ["up", "Back up"], maint: ["maint", "Maintenance started"],
+               "maint-end": ["up", "Maintenance ended"], blip: ["slow", "Failed check, fine on the next one"] };
+  const events = detail && detail.events ? detail.events : null;
+  html += `<div class="card sec"><div class="sec-head"><h3>Status changes <span class="faint small">(last 35 days)</span></h3>
+      <span class="small faint">Includes single failed checks that didn't trigger an alert.</span></div>
+    ${!events ? `<div class="small muted">Loading…</div>` : !events.length ? `<div class="small muted">No changes or failed checks in the last 35 days.</div>` :
+      `<div class="tbl-wrap"><table class="t"><tbody>${events.slice(0, showAllEvents ? events.length : 12).map(e => {
+        const [cls, label] = EV[e.type] || ["stale", e.type];
+        return `<tr><td style="width:24px"><span class="dot ${cls}" style="display:inline-block"></span></td><td><b>${label}</b>${e.count > 1 ? ` <span class="muted">× ${e.count} checks in a row</span>` : ""}${e.detail ? ` <span class="muted">· ${esc(e.detail)}</span>` : ""}</td>
+          <td class="r muted" style="white-space:nowrap">${fmtDT(e.ts * 1000)}</td></tr>`; }).join("")}</tbody></table></div>
+      ${events.length > 12 ? `<button class="btn" id="more-events" style="margin-top:8px">${showAllEvents ? "Show fewer" : `Show all ${events.length}`}</button>` : ""}`}</div>`;
+
   // Incident table
-  const inc = incidents().filter(i => i.name === name);
-  html += `<div class="card sec"><div class="sec-head"><h3>Incidents <span class="faint small">(last ${INCIDENT_LOG_DAYS} days)</span></h3>
+  const inc = sInc;
+  html += `<div class="card sec"><div class="sec-head"><h3>Incidents <span class="faint small">(${detail && detail.incidents ? "last 12 months" : `last ${INCIDENT_LOG_DAYS} days`})</span></h3>
       ${inc.length ? `<button class="btn" id="csv">Download CSV</button>` : ""}</div>
     ${inc.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Status</th><th>Started</th><th>Resolved</th><th class="r">Duration</th><th>Cause</th></tr></thead><tbody>
       ${inc.map(i => `<tr><td><span class="badge ${i.end ? "off" : "on"}">${i.end ? "Resolved" : "Ongoing"}</span></td><td>${fmtDT(i.start)}</td>
@@ -776,7 +808,7 @@ function viewSite(name, detail) {
 function downloadCsv(name) {
   const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const rows = [["Site", "Status", "Start (UTC)", "End (UTC)", "Duration (min)", "Cause"]].concat(
-    incidents().filter(i => i.name === name).map(i => [name, i.end ? "Resolved" : "Ongoing", i.start.toISOString(), i.end ? i.end.toISOString() : "",
+    siteIncidents(name, (siteCache.get(name) || {}).body).map(i => [name, i.end ? "Resolved" : "Ongoing", i.start.toISOString(), i.end ? i.end.toISOString() : "",
       Math.round(((i.end || Date.now()) - i.start) / 60000), i.detail || ""]));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(",")).join("\r\n")], { type: "text/csv" }));
@@ -830,18 +862,19 @@ function render() {
   $("nav-inc").style.display = rt.view === "incidents" ? "none" : "";
   drawCharts();
   if (focused) { const s = $("search"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }
-  if (key !== lastView) { window.scrollTo(0, 0); lastView = key; }
+  if (key !== lastView) { window.scrollTo(0, 0); lastView = key; showAllEvents = false; }
 }
 
 // one delegated click handler for everything in #view
 $("view").addEventListener("click", e => {
-  const t = e.target.closest("[data-filter],[data-range],[data-pbar],[data-pchart],#csv,.row");
+  const t = e.target.closest("[data-filter],[data-range],[data-pbar],[data-pchart],#csv,#more-events,.row");
   if (!t) return;
   if (t.dataset.filter) { filter = t.dataset.filter; setPref("filter", filter); render(); }
   else if (t.dataset.range) { range = t.dataset.range; setPref("range", range); render(); }
   else if (t.dataset.pbar) { pageBar = t.dataset.pbar; render(); }
   else if (t.dataset.pchart) { pageChart = t.dataset.pchart; render(); }
   else if (t.id === "csv") downloadCsv(route().name);
+  else if (t.id === "more-events") { showAllEvents = !showAllEvents; render(); }
   else if (t.classList.contains("row")) {
     const el = t.parentElement, name = el.dataset.site, r = data.status.find(x => x["Name"] === name);
     if (openSites.has(name)) { openSites.delete(name); el.classList.remove("open"); }

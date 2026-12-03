@@ -80,6 +80,9 @@ MAINTENANCE_HEADERS = [
 # Pruned back to HISTORY_RETENTION_DAYS once a day (in "full" mode).
 HISTORY_HEADERS = ["Name", "Timestamp (UTC)", "Status", "Detail", "Response (ms)"]
 HISTORY_RETENTION_DAYS = 35
+# Closed incidents are kept a year (a few hundred rows), so the dashboard can
+# show yearly incident counts and the Sheet doubles as a Google copy.
+INCIDENT_RETENTION_DAYS = 365
 
 # One row per outage. Opened when a site first goes DOWN, closed when it
 # recovers. Open incidents (no End date yet) are always kept regardless of
@@ -307,7 +310,7 @@ def load_open_incidents(spreadsheet):
             continue
         name, start_str, end_str = row[0], row[1], row[2]
         if name and not end_str:
-            open_incidents[name] = (i, start_str)
+            open_incidents[name] = (i, start_str, row[4] if len(row) > 4 else "")
     return ws, open_incidents
 
 
@@ -353,7 +356,7 @@ def prune_history(spreadsheet, retention_days=HISTORY_RETENTION_DAYS):
         print(f"History pruned: {len(rows) - len(kept)} rows older than {retention_days} days removed")
 
 
-def prune_incidents(spreadsheet, retention_days=HISTORY_RETENTION_DAYS):
+def prune_incidents(spreadsheet, retention_days=INCIDENT_RETENTION_DAYS):
     """Deletes CLOSED incidents (End (UTC) set) older than retention_days.
     Open incidents are kept regardless of age -- we never want to lose track
     of an outage that's still ongoing."""
@@ -854,7 +857,7 @@ def cleanup_inactive_sites(all_monitors, previous, status_ws, incidents_ws, open
     listed = {m["name"] for m in all_monitors}
 
     for name in [n for n in open_incidents if n not in enabled]:
-        inc_row, start_str = open_incidents.pop(name)
+        inc_row, start_str = open_incidents.pop(name)[:2]
         rec = previous.get(name, (None, {}))[1]
         end_str = str(rec.get("Last Checked (UTC)") or "") or start_str
         close_incident(incidents_ws, inc_row, start_str, end_str)
@@ -928,7 +931,17 @@ def process_site(m, ctx):
             if name not in open_incidents:
                 ctx["incidents_ws"].append_row([name, now_str, "", "", detail])
         elif prev_status == "DOWN" and new_status == "UP":
-            msg = f"âœ… RECOVERED: {name} ({url}) is back up as of {uk_time_str}"
+            down_for, cause = "", ""
+            if name in open_incidents:
+                inc = open_incidents[name]
+                try:
+                    start = datetime.strptime(inc[1], "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+                    down_for = f" -- down for {format_duration(ctx['now'] - start)}"
+                except ValueError:
+                    pass
+                if inc[2]:
+                    cause = f" (cause: {inc[2]})"
+            msg = f"✅ RECOVERED: {name} ({url}) is back up as of {uk_time_str}{down_for}{cause}"
             alert(ctx, "down_webhook", f"[Site Monitor] Recovered: {name}", msg)
         elif prev_status == "DOWN" and new_status == "DOWN":
             # Periodic reminder rather than staying silent for the whole outage.
@@ -949,7 +962,7 @@ def process_site(m, ctx):
     # Close the incident once the site is up (also quietly at the end of a
     # maintenance window it was down going into).
     if is_up and name in open_incidents and (new_status == "UP" or maintenance):
-        row_num, start_str = open_incidents.pop(name)
+        row_num, start_str = open_incidents.pop(name)[:2]
         close_incident(ctx["incidents_ws"], row_num, start_str, now_str)
 
     # --- Slow responses: quiet Slack note (no @here, no email) ---
@@ -1017,7 +1030,7 @@ def process_site(m, ctx):
             crossed = [t for t in EXPIRY_THRESHOLDS
                        if days_left <= t and f"{label}{t}" not in alerted]
             if crossed and not is_first_run:
-                msg = (f"â° EXPIRY WARNING: {name} ({url}) {label.upper()} "
+                msg = (f"⏰ EXPIRY WARNING: {name} ({url}) {label.upper()} "
                        f"expires in {days_left} days ({date_str})")
                 alert(ctx, "expiry_webhook", f"[Site Monitor] {label.upper()} expiry warning: {name}", msg)
             alerted.update(f"{label}{t}" for t in crossed)

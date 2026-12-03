@@ -180,7 +180,8 @@ async function probeUrls(urls) {
 // History (D1) + dashboard snapshot
 // ---------------------------------------------------------------------------
 // Tables: checks (raw, 35 days), buckets (30-min rollups, 8 days), daily
-// (per-day rollups, 400 days), snapshot (the dashboard's JSON, one row).
+// (per-day rollups, 400 days), incidents (copy of the Sheet's Incidents
+// tab, 400 days), snapshot (the dashboard's JSON, one row).
 // Rollup rows carry checks/down/maint counts and response-time sum/count/
 // min/max, so averages and ranges can be shown at any zoom level.
 const SLOT_SECONDS = 1800;
@@ -188,6 +189,8 @@ const RAW_KEEP_DAYS = 35;
 const BUCKET_KEEP_DAYS = 8;
 const DAILY_KEEP_DAYS = 400;
 const WEEK_BLOCK_SECONDS = 6 * 3600;
+const INCIDENT_KEEP_DAYS = 400;
+const SUMMARY_INCIDENT_DAYS = 35;   // the main page only needs recent ones
 
 async function ingest(env, body) {
   const checks = (body.checks || []).filter((c) => c && c.site && Number.isFinite(c.ts));
@@ -216,6 +219,7 @@ async function ingest(env, body) {
     }
   }
   if (stmts.length) await env.DB.batch(stmts);
+  if (Array.isArray(body.incidents)) await storeIncidents(env, body.incidents);
 
   const now = Math.floor(Date.now() / 1000);
   if (body.mode === "full" || body.prune) {
@@ -223,11 +227,47 @@ async function ingest(env, body) {
       env.DB.prepare("DELETE FROM checks WHERE ts < ?").bind(now - RAW_KEEP_DAYS * 86400),
       env.DB.prepare("DELETE FROM buckets WHERE slot < ?").bind(now - BUCKET_KEEP_DAYS * 86400),
       env.DB.prepare("DELETE FROM daily WHERE day < ?").bind(new Date((now - DAILY_KEEP_DAYS * 86400) * 1000).toISOString().slice(0, 10)),
+      env.DB.prepare("DELETE FROM incidents WHERE end_utc != '' AND end_utc < ?").bind(sheetTime(now - INCIDENT_KEEP_DAYS * 86400)),
     ]);
   }
 
   if (body.status) await buildSnapshot(env, body, now);
   return { stored: checks.length };
+}
+
+// "YYYY-MM-DD HH:MM UTC", the format the Sheet uses (sorts as text).
+const sheetTime = (sec) => new Date(sec * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+
+// Upserts every incident the Sheet sent, so D1 keeps its own copy even if
+// rows are later removed from the Sheet. An open incident the Sheet no longer
+// has open (row deleted with a removed site) is dropped so it can't stay
+// "ongoing" forever.
+async function storeIncidents(env, incidents) {
+  // Only new or changed rows are written: D1's free plan allows 100k writes
+  // a day, and rewriting a year of incidents every 5 minutes would pass that.
+  const { results } = await env.DB.prepare("SELECT site, start_utc, end_utc, minutes, detail FROM incidents").all();
+  const have = new Map(results.map((r) => [r.site + "|" + r.start_utc, r]));
+  const stmts = [], openNow = new Set();
+  for (const i of incidents) {
+    if (!i || !i["Name"] || !i["Start (UTC)"]) continue;
+    const site = String(i["Name"]), start = String(i["Start (UTC)"]), end = String(i["End (UTC)"] || "");
+    const mins = i["Duration (min)"] !== "" && Number.isFinite(+i["Duration (min)"]) ? +i["Duration (min)"] : null;
+    const detail = String(i["Detail"] || "").slice(0, 300);
+    if (!end) openNow.add(site + "|" + start);
+    const cur = have.get(site + "|" + start);
+    if (cur && cur.end_utc === end && cur.minutes === mins && cur.detail === detail) continue;
+    stmts.push(env.DB.prepare(
+      `INSERT INTO incidents (site, start_utc, end_utc, minutes, detail) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (site, start_utc) DO UPDATE SET end_utc = excluded.end_utc, minutes = excluded.minutes, detail = excluded.detail`
+    ).bind(site, start, end, mins, detail));
+  }
+  for (const r of results) {
+    if (r.end_utc === "" && !openNow.has(r.site + "|" + r.start_utc)) {
+      stmts.push(env.DB.prepare("DELETE FROM incidents WHERE site = ? AND start_utc = ? AND end_utc = ''").bind(r.site, r.start_utc));
+    }
+  }
+  for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
+  return stmts.length;
 }
 
 const avgOf = (r) => (r.ms_n ? Math.round(r.ms_sum / r.ms_n) : null);
@@ -269,7 +309,7 @@ async function buildSnapshot(env, body, now) {
     slotSeconds: SLOT_SECONDS,
     weekBlockSeconds: WEEK_BLOCK_SECONDS,
     status: body.status,
-    incidents: body.incidents || [],
+    incidents: (body.incidents || []).filter((i) => !i["End (UTC)"] || String(i["End (UTC)"]) >= sheetTime(now - SUMMARY_INCIDENT_DAYS * 86400)),
     maintenance: body.maintenance || [],
     // Rollup rows: [key, checks, down, maint, avgMs, minMs, maxMs]
     buckets,  // 30-min slots, last 24h
@@ -285,17 +325,47 @@ async function buildSnapshot(env, body, now) {
 async function siteDetail(env, name) {
   const now = Math.floor(Date.now() / 1000);
   const since365 = new Date((now - 365 * 86400) * 1000).toISOString().slice(0, 10);
-  const [raw, d] = await env.DB.batch([
+  const [raw, d, inc, ev] = await env.DB.batch([
     env.DB.prepare("SELECT ts, status, ms, detail FROM checks WHERE site = ? AND ts >= ? ORDER BY ts").bind(name, now - 7 * 86400),
     env.DB.prepare("SELECT * FROM daily WHERE site = ? AND day >= ? ORDER BY day").bind(name, since365),
+    env.DB.prepare("SELECT start_utc, end_utc, minutes, detail FROM incidents WHERE site = ? ORDER BY start_utc DESC").bind(name),
+    env.DB.prepare("SELECT ts, status, detail FROM checks WHERE site = ? AND ts >= ? ORDER BY ts").bind(name, now - RAW_KEEP_DAYS * 86400),
   ]);
   return {
+    // Same shape as the Sheet's Incidents tab, newest first, up to 400 days.
+    incidents: inc.results.map((r) => ({ "Name": name, "Start (UTC)": r.start_utc, "End (UTC)": r.end_utc,
+                                          "Duration (min)": r.minutes, "Detail": r.detail })),
+    events: statusEvents(ev.results),
     site: name,
     generatedAt: new Date(now * 1000).toISOString(),
     // [ts, status, ms, detail] -- detail only kept for non-UP checks
     checks: raw.results.map((r) => [r.ts, r.status, r.ms, r.status === "UP" ? null : r.detail]),
     daily: d.results.map((r) => packRow(r.day, r)),
   };
+}
+
+// Status changes and single failed checks, newest first, from raw checks.
+// A "blip" is a check that failed from both GitHub and Cloudflare but wasn't
+// confirmed by the next check, so no alert went out (recorded as UP with the
+// failure in its detail). Runs of blips are merged into one event.
+const OK_DETAIL = /^(HTTP [23]\d\d|UptimeRobot)|bot block/i;
+function statusEvents(rows) {
+  const ev = [];
+  let prev = null;
+  for (const r of rows) {
+    const s = r.status;
+    if (prev !== null && s !== prev) {
+      ev.push({ ts: r.ts, type: s === "DOWN" ? "down" : s === "MAINT" ? "maint" : prev === "MAINT" ? "maint-end" : "up",
+                detail: s === "DOWN" ? r.detail : "" });
+    }
+    if (s === "UP" && r.detail && !OK_DETAIL.test(r.detail)) {
+      const last = ev[ev.length - 1];
+      if (last && last.type === "blip" && last.detail === r.detail && r.ts - last.lastTs <= 20 * 60) { last.count++; last.lastTs = r.ts; }
+      else ev.push({ ts: r.ts, type: "blip", detail: r.detail, count: 1, lastTs: r.ts });
+    }
+    prev = s;
+  }
+  return ev.reverse().slice(0, 300).map(({ lastTs, ...e }) => e);
 }
 
 // ---------------------------------------------------------------------------
