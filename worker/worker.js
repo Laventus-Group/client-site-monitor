@@ -244,7 +244,7 @@ const sheetTime = (sec) => new Date(sec * 1000).toISOString().slice(0, 16).repla
 // "ongoing" forever.
 async function storeIncidents(env, incidents) {
   // Only new or changed rows are written: D1's free plan allows 100k writes
-  // a day, and rewriting a year of incidents every 5 minutes would pass that.
+  // a day, and rewriting a year of incidents every 3 minutes would pass that.
   const { results } = await env.DB.prepare("SELECT site, start_utc, end_utc, minutes, detail FROM incidents").all();
   const have = new Map(results.map((r) => [r.site + "|" + r.start_utc, r]));
   const stmts = [], openNow = new Set();
@@ -371,7 +371,7 @@ function statusEvents(rows) {
 // ---------------------------------------------------------------------------
 // Watchdog
 // ---------------------------------------------------------------------------
-// The monitor runs on GitHub Actions, kicked every 5 min by cron-job.org. If
+// The monitor runs on GitHub Actions, kicked every 3 min by cron-job.org. If
 // either of those stops, or a run keeps crashing, no checks happen and no
 // alerts go out -- silently. This runs on Cloudflare (a different network
 // and provider) and alerts the same Slack channel, through the same Zapier

@@ -14,7 +14,7 @@ on:
   # No native `schedule:` trigger here -- GitHub's own cron scheduler proved
   # unreliable for this (confirmed: zero automatic fires over 40+ minutes on
   # a */5 schedule). An external cron service (cron-job.org) calls the
-  # workflow_dispatch API endpoint every 5 minutes instead, passing `mode`
+  # workflow_dispatch API endpoint every 3 minutes instead, passing `mode`
   # directly. Don't re-add `schedule:` without removing the external cron
   # job first, or both will fire and double-write every check.
 

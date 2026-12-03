@@ -212,9 +212,9 @@
 <script>
 const API = "https://client-site-monitor-worker.john-7d8.workers.dev";
 const REFRESH_MS = 60 * 1000;
-const CHECK_EVERY_MIN = 5;      // how often monitor.py runs
+const CHECK_EVERY_MIN = 3;      // how often monitor.py runs
 const STALE_AFTER_MIN = 60;     // no check for this long = "Stale"
-const SLOW_STREAK_SHOW = 3;     // matches SLOW_STREAK_ALERT in monitor.py
+const SLOW_STREAK_SHOW = 5;     // matches SLOW_STREAK_ALERT in monitor.py
 const INCIDENT_LOG_DAYS = 35;   // incidents in /summary (main page); site pages get a year from /site
 const UNKNOWN_DETAIL = "UptimeRobot monitor paused -- status unknown";
 

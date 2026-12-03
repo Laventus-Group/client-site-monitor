@@ -91,10 +91,10 @@ INCIDENTS_HEADERS = ["Name", "Start (UTC)", "End (UTC)", "Duration (min)", "Deta
 
 EXPIRY_THRESHOLDS = [30, 14, 7, 1]  # days -- alert once when crossing each of these
 
-# Checks run every 5 minutes. How many consecutive failed checks before we
+# Checks run every 3 minutes. How many consecutive failed checks before we
 # send a repeat "still down" reminder, so a long outage doesn't go silent.
-# 48 * 5min = ~4 hours between reminders.
-STILL_DOWN_REPEAT_EVERY = 48
+# 80 * 3min = ~4 hours between reminders.
+STILL_DOWN_REPEAT_EVERY = 80
 
 CHECK_MODE = os.environ.get("CHECK_MODE", "full")  # "uptime" or "full"
 
@@ -135,9 +135,9 @@ WORKER_URL = os.environ.get("WORKER_URL", "https://client-site-monitor-worker.jo
 PROBE_KEY = os.environ.get("PROBE_KEY", "")
 
 # Response time above this (unless the site sets "Slow Above (ms)") counts
-# as slow; SLOW_STREAK_ALERT slow checks in a row (15 min) posts a quiet note.
+# as slow; SLOW_STREAK_ALERT slow checks in a row (5 x 3 min = 15 min) posts a quiet note.
 DEFAULT_SLOW_MS = 10000
-SLOW_STREAK_ALERT = 3
+SLOW_STREAK_ALERT = 5
 
 # Text that only appears on a host's "account suspended" placeholder page.
 SUSPENDED_MARKERS = (
@@ -328,7 +328,7 @@ def close_incident(ws, row_num, start_str, end_str):
 def prune_history(spreadsheet, retention_days=HISTORY_RETENTION_DAYS):
     """Deletes History rows older than retention_days. Runs once a day (full
     mode only) since it re-reads and rewrites the whole tab -- no need to pay
-    that cost on every 5-min uptime check."""
+    that cost on every 3-min uptime check."""
     ws = spreadsheet.worksheet(HISTORY_SHEET_NAME)
     all_values = ws.get_all_values()
     if len(all_values) <= 1:
@@ -946,7 +946,7 @@ def process_site(m, ctx):
         elif prev_status == "DOWN" and new_status == "DOWN":
             # Periodic reminder rather than staying silent for the whole outage.
             if fails >= 2 and (fails - 2) % STILL_DOWN_REPEAT_EVERY == 0:
-                # Timed from the incident's start, not fails x 5 min:
+                # Timed from the incident's start, not fails x 3 min:
                 # delayed or skipped runs would make that undercount.
                 down_for = "a while"
                 if name in open_incidents:
