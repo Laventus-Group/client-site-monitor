@@ -60,6 +60,7 @@ jobs:
           ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
           ZAPIER_WEBHOOK_DOWNTIME: ${{ secrets.ZAPIER_WEBHOOK_DOWNTIME }}
           ZAPIER_WEBHOOK_EXPIRY: ${{ secrets.ZAPIER_WEBHOOK_EXPIRY }}
+          PROBE_KEY: ${{ secrets.PROBE_KEY }}
         run: |
           if [ "${{ github.event.inputs.dry_run }}" = "smtp" ]; then
             SMTP_TEST=true python tests/dry_run.py
