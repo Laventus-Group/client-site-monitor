@@ -170,7 +170,7 @@ def load_monitors(spreadsheet):
             continue
         enabled = str(row.get("Enabled", "TRUE")).strip().upper() != "FALSE"
         monitors.append({"name": name, "url": url, "enabled": enabled})
-    return [m for m in monitors if m["enabled"]]
+    return monitors  # disabled ones included; main() filters them
 
 
 def load_alert_emails(spreadsheet):
@@ -583,7 +583,8 @@ def main():
     status_ws, previous = load_previous_status(spreadsheet)
     history_ws = spreadsheet.worksheet(HISTORY_SHEET_NAME)
     incidents_ws, open_incidents = load_open_incidents(spreadsheet)
-    monitors = load_monitors(spreadsheet)
+    all_monitors = load_monitors(spreadsheet)
+    monitors = [m for m in all_monitors if m["enabled"]]
     http_session = build_http_session()
 
     down_webhook = os.environ.get("ZAPIER_WEBHOOK_DOWNTIME")
@@ -613,27 +614,40 @@ def main():
     if history_rows:
         history_ws.append_rows(history_rows)
 
-    cleanup_removed_sites(monitors, previous, status_ws, incidents_ws, open_incidents)
+    cleanup_inactive_sites(all_monitors, previous, status_ws, incidents_ws, open_incidents)
 
     if CHECK_MODE == "full":
         prune_history(spreadsheet)
         prune_incidents(spreadsheet)
 
 
-def cleanup_removed_sites(monitors, previous, status_ws, incidents_ws, open_incidents):
-    """Sites deleted or disabled in the Monitors tab: close any incident they
-    left open (ending it at their last real check, not now) and remove their
-    Status row so the dashboard stops showing them."""
-    active = {m["name"] for m in monitors}
-    removed = [(row_num, name, rec) for name, (row_num, rec) in previous.items() if name not in active]
-    for row_num, name, rec in removed:
-        if name in open_incidents:
-            inc_row, start_str = open_incidents.pop(name)
-            end_str = str(rec.get("Last Checked (UTC)") or "") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-            close_incident(incidents_ws, inc_row, start_str, end_str)
-            print(f"{name}: closed incident left open after the site was removed from monitoring")
+def cleanup_inactive_sites(all_monitors, previous, status_ws, incidents_ws, open_incidents):
+    """Tidies up after sites that aren't being checked any more.
+
+    - Paused (Enabled = FALSE): Status row kept, marked PAUSED.
+    - Deleted from the Monitors tab: Status row removed.
+    - Either way, an incident they left open is closed, ending at their last
+      real check (not now, which would invent a months-long outage).
+    """
+    enabled = {m["name"] for m in all_monitors if m["enabled"]}
+    listed = {m["name"] for m in all_monitors}
+
+    for name in [n for n in open_incidents if n not in enabled]:
+        inc_row, start_str = open_incidents.pop(name)
+        rec = previous.get(name, (None, {}))[1]
+        end_str = str(rec.get("Last Checked (UTC)") or "") or start_str
+        close_incident(incidents_ws, inc_row, start_str, end_str)
+        print(f"{name}: closed an incident left open after monitoring stopped")
+
+    paused = [{"range": f"C{row_num}", "values": [["PAUSED"]]}
+              for name, (row_num, rec) in previous.items()
+              if name in listed and name not in enabled and rec.get("Status") != "PAUSED"]
+    if paused:
+        status_ws.batch_update(paused)
+        print(f"Marked {len(paused)} paused site(s) as PAUSED")
+
     # Delete bottom-up so earlier row numbers stay valid.
-    for row_num, name, _ in sorted(removed, reverse=True):
+    for row_num, name in sorted(((r, n) for n, (r, _) in previous.items() if n not in listed), reverse=True):
         status_ws.delete_rows(row_num)
         print(f"{name}: removed from Status (no longer in Monitors)")
 
@@ -747,14 +761,17 @@ def process_site(m, previous, open_incidents, incidents_ws, http_session,
             except (ValueError, TypeError):
                 pass
 
-            for threshold in EXPIRY_THRESHOLDS:
-                key = f"{label}{threshold}"
-                if days_left <= threshold and key not in alerted and not is_first_run:
-                    msg = (f"⏰ EXPIRY WARNING: {name} ({url}) {label.upper()} "
-                           f"expires in {days_left} days ({date_str})")
-                    send_zapier(expiry_webhook, msg)
-                    send_email(f"[Site Monitor] {label.upper()} expiry warning: {name}", msg, recipients)
-                    alerted.add(key)
+            # Thresholds crossed since the last alert. If several were
+            # crossed at once (e.g. a date we only just learned is 14 days
+            # out), send one warning and mark them all as done.
+            crossed = [t for t in EXPIRY_THRESHOLDS
+                       if days_left <= t and f"{label}{t}" not in alerted]
+            if crossed and not is_first_run:
+                msg = (f"⏰ EXPIRY WARNING: {name} ({url}) {label.upper()} "
+                       f"expires in {days_left} days ({date_str})")
+                send_zapier(expiry_webhook, msg)
+                send_email(f"[Site Monitor] {label.upper()} expiry warning: {name}", msg, recipients)
+            alerted.update(f"{label}{t}" for t in crossed)
 
     row_data = [
         name, url, new_status, now_str, fails,
@@ -768,7 +785,8 @@ def process_site(m, previous, open_incidents, incidents_ws, http_session,
     else:
         status_appends.append(row_data)
 
-    print(f"{name}: {new_status} (SSL {ssl_days}d, Domain {domain_days}d)")
+    print(f"{name}: {new_status} (SSL {ssl_days if ssl_days not in (None, '') else '-'}d, "
+          f"Domain {domain_days if domain_days not in (None, '') else '-'}d)")
 
 
 if __name__ == "__main__":
