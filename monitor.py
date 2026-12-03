@@ -108,6 +108,10 @@ UPTIMEROBOT_MONITOR_IDS = {
     "MZR (Blocked Drains Birmingham)": 795514069,
 }
 
+# Minimum pause between two RDAP queries to the same registry server.
+# Nominet starts refusing connections after ~8 back-to-back lookups.
+RDAP_MIN_GAP_SECONDS = 3
+
 
 # ---------------------------------------------------------------------------
 # Google Sheets helpers
@@ -210,7 +214,7 @@ def close_incident(ws, row_num, start_str, end_str):
         duration = str(int((end - start).total_seconds() // 60))
     except ValueError:
         duration = ""
-    ws.update(f"C{row_num}:D{row_num}", [[end_str, duration]])
+    ws.update(range_name=f"C{row_num}:D{row_num}", values=[[end_str, duration]])
 
 
 def prune_history(spreadsheet, retention_days=HISTORY_RETENTION_DAYS):
@@ -276,6 +280,33 @@ def prune_incidents(spreadsheet, retention_days=HISTORY_RETENTION_DAYS):
         if kept:
             ws.append_rows(kept)
         print(f"Incidents pruned: {len(rows) - len(kept)} closed rows older than {retention_days} days removed")
+
+
+def format_duration(delta):
+    """'3h 20m' / '2d 4h' style text for alert messages."""
+    mins = int(delta.total_seconds() // 60)
+    if mins < 60:
+        return f"{mins}m"
+    hrs, mins = divmod(mins, 60)
+    if hrs < 24:
+        return f"{hrs}h {mins}m"
+    days, hrs = divmod(hrs, 24)
+    return f"{days}d {hrs}h"
+
+
+def keep_last_good(result, prev_date):
+    """(date_str, days_left) from a fresh SSL/domain check. If the lookup
+    failed (ERROR/UNKNOWN) but an earlier run stored a real date, keep that
+    date and recount the days from it, so one failed lookup doesn't wipe the
+    expiry date and silence the warnings."""
+    date_str, days_left = result
+    if days_left is not None or date_str is None:
+        return result
+    try:
+        prev = datetime.strptime(str(prev_date), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return result
+    return prev.strftime("%Y-%m-%d"), (prev - datetime.now(timezone.utc)).days
 
 
 def get_hostname(url):
@@ -419,24 +450,93 @@ def check_ssl_expiry(url):
         return "ERROR", None
 
 
-def check_domain_expiry(url):
-    """Returns (expiry_date_str, days_left) or (None, None) on failure."""
+_rdap_bootstrap = None
+_rdap_last_call = {}
+
+
+def rdap_base_url(domain):
+    """RDAP server for this domain's TLD, from IANA's bootstrap file (fetched
+    once per run). Returns None for TLDs with no RDAP service (e.g. .ae)."""
+    global _rdap_bootstrap
+    if _rdap_bootstrap is None:
+        _rdap_bootstrap = {}
+        try:
+            data = requests.get("https://data.iana.org/rdap/dns.json", timeout=15).json()
+            for tlds, urls in data.get("services", []):
+                for tld in tlds:
+                    _rdap_bootstrap[tld.lower()] = urls[0]
+        except (requests.RequestException, ValueError) as e:
+            print(f"RDAP bootstrap fetch failed: {type(e).__name__}")
+    return _rdap_bootstrap.get(domain.rsplit(".", 1)[-1].lower())
+
+
+def parse_rdap_expiry(data):
+    """Pulls the expiration datetime out of an RDAP domain response."""
+    for event in data.get("events", []):
+        if event.get("eventAction") == "expiration" and event.get("eventDate"):
+            return datetime.fromisoformat(event["eventDate"].replace("Z", "+00:00"))
+    return None
+
+
+def rdap_expiry(domain):
+    """Returns the expiry datetime via RDAP, or None if RDAP can't answer.
+
+    Nominet (.uk) drops connections when queried in quick succession, so
+    calls to the same RDAP server are spaced RDAP_MIN_GAP_SECONDS apart,
+    with a few retries on connection errors.
+    """
+    base = rdap_base_url(domain)
+    if not base:
+        return None
+    host = get_hostname(base)
+    for attempt in range(3):
+        gap = time.monotonic() - _rdap_last_call.get(host, 0)
+        if gap < RDAP_MIN_GAP_SECONDS:
+            time.sleep(RDAP_MIN_GAP_SECONDS - gap)
+        _rdap_last_call[host] = time.monotonic()
+        try:
+            r = requests.get(base.rstrip("/") + "/domain/" + domain, timeout=15,
+                             headers={"Accept": "application/rdap+json"})
+            if r.status_code == 404:
+                return None
+            r.raise_for_status()
+            return parse_rdap_expiry(r.json())
+        except (requests.RequestException, ValueError) as e:
+            print(f"RDAP lookup for {domain} failed (attempt {attempt + 1}): {type(e).__name__}")
+            time.sleep(5 * (attempt + 1))
+    return None
+
+
+def whois_expiry(domain):
+    """Fallback for TLDs without RDAP. Returns a datetime or None."""
     if whois is None:
-        return "ERROR", None
+        return None
+    w = whois.whois(domain)
+    exp = w.expiration_date
+    if isinstance(exp, list):
+        exp = exp[0]
+    return exp
+
+
+def check_domain_expiry(url):
+    """Returns (expiry_date_str, days_left). RDAP first (the official
+    replacement for WHOIS, and the only thing that works reliably for .uk
+    now), WHOIS as a fallback. "UNKNOWN" means the registry doesn't publish
+    an expiry date (e.g. .ae); "ERROR" means every lookup failed."""
     domain = get_registrable_domain(get_hostname(url))
     try:
-        w = whois.whois(domain)
-        exp = w.expiration_date
-        if isinstance(exp, list):
-            exp = exp[0]
+        exp = rdap_expiry(domain)
         if exp is None:
-            return "UNKNOWN", None
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        days_left = (exp - datetime.now(timezone.utc)).days
-        return exp.strftime("%Y-%m-%d"), days_left
-    except Exception:
+            exp = whois_expiry(domain)
+    except Exception as e:
+        print(f"Domain expiry lookup for {domain} failed: {type(e).__name__}")
         return "ERROR", None
+    if exp is None:
+        return "UNKNOWN", None
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    days_left = (exp - datetime.now(timezone.utc)).days
+    return exp.strftime("%Y-%m-%d"), days_left
 
 
 # ---------------------------------------------------------------------------
@@ -493,135 +593,182 @@ def main():
     # stays in UTC so duration calculations are unaffected by clock changes.
     uk_time_str = datetime.now(ZoneInfo("Europe/London")).strftime("%Y-%m-%d %H:%M %Z")
     history_rows = []
+    status_updates = []   # existing Status rows, written in one batch at the end
+    status_appends = []   # first-run sites, appended in one call at the end
 
     for m in monitors:
-        name, url = m["name"], m["url"]
-        prev_row, prev = previous.get(name, (None, {}))
-        is_first_run = prev_row is None
+        try:
+            process_site(m, previous, open_incidents, incidents_ws, http_session,
+                         recipients, down_webhook, expiry_webhook, now_str, uk_time_str,
+                         history_rows, status_updates, status_appends)
+        except Exception as e:
+            # One bad site (odd Sheet value, unexpected exception in a check)
+            # must not stop every other site from being checked.
+            print(f"{m['name']}: check failed with {type(e).__name__}: {e}")
 
-        prev_status = prev.get("Status", "")
-        prev_fails = int(prev.get("Consecutive Fails") or 0)
-        prev_alerted = str(prev.get("Alerted Thresholds") or "")
-        prev_ssl_days = prev.get("SSL Days Left")
-        prev_domain_days = prev.get("Domain Days Left")
-
-        # --- Uptime check (every run) ---
-        if name in UPTIMEROBOT_MONITOR_IDS:
-            is_up, detail = check_uptimerobot(UPTIMEROBOT_MONITOR_IDS[name])
-        else:
-            is_up, detail = check_http(url, http_session)
-        if is_up:
-            fails = 0
-            new_status = "UP"
-        else:
-            fails = prev_fails + 1
-            # Require 2 consecutive failures before calling it DOWN, so a
-            # single network blip doesn't trigger a false alarm.
-            new_status = "DOWN" if fails >= 2 else (prev_status or "UP")
-
-        history_rows.append([name, now_str, new_status, detail])
-
-        if not is_first_run:
-            if prev_status != "DOWN" and new_status == "DOWN":
-                msg = (f"<!here> \U0001F534 DOWN: {name} ({url}) is unreachable -- {detail}. "
-                       f"Detected: {uk_time_str}")
-                send_zapier(down_webhook, msg)
-                send_email(f"[Site Monitor] DOWN: {name}", msg, recipients)
-                # Open an incident record (if one isn't already open)
-                if name not in open_incidents:
-                    incidents_ws.append_row([name, now_str, "", "", detail])
-            elif prev_status == "DOWN" and new_status == "UP":
-                msg = f"✅ RECOVERED: {name} ({url}) is back up as of {uk_time_str}"
-                send_zapier(down_webhook, msg)
-                send_email(f"[Site Monitor] Recovered: {name}", msg, recipients)
-                # Close the open incident record
-                if name in open_incidents:
-                    row_num, start_str = open_incidents.pop(name)
-                    close_incident(incidents_ws, row_num, start_str, now_str)
-            elif prev_status == "DOWN" and new_status == "DOWN":
-                # Still down from a previous run -- send a periodic reminder
-                # rather than staying silent for the whole outage.
-                if fails >= 2 and (fails - 2) % STILL_DOWN_REPEAT_EVERY == 0:
-                    approx_minutes = fails * 5
-                    msg = (f"<!here> \U0001F534 STILL DOWN: {name} ({url}) has been unreachable "
-                           f"for approximately {approx_minutes} minutes -- {detail}")
-                    send_zapier(down_webhook, msg)
-                    send_email(f"[Site Monitor] Still down: {name}", msg, recipients)
-
-        # --- SSL / domain expiry checks (only in "full" mode, once a day) ---
-        if CHECK_MODE == "full":
-            ssl_date, ssl_days = check_ssl_expiry(url)
-            domain_date, domain_days = check_domain_expiry(url)
-        else:
-            ssl_date, ssl_days = prev.get("SSL Expiry Date"), prev_ssl_days
-            domain_date, domain_days = prev.get("Domain Expiry Date"), prev_domain_days
-
-        alerted = set(t for t in prev_alerted.split(",") if t)
-
-        # SiteGround bot-block notices: one quiet Slack message (no @here, no
-        # email) when a block starts and one when it lifts. The "sgblock"
-        # token in Alerted Thresholds remembers we're mid-block between runs.
-        if detail == SG_BLOCK_DETAIL:
-            if "sgblock" not in alerted:
-                if not is_first_run:
-                    send_zapier(down_webhook, (
-                        f"\U0001F7E0 BLOCKED: {name} ({url}) is being blocked by its host's "
-                        f"bot protection (SiteGround) -- the site is up, this is not an "
-                        f"outage. Detected: {uk_time_str}"))
-                alerted.add("sgblock")
-        elif "sgblock" in alerted:
-            if is_up:
-                send_zapier(down_webhook, (
-                    f"{name} ({url}) is no longer being blocked by its host's "
-                    f"bot protection as of {uk_time_str}"))
-            alerted.discard("sgblock")
-
-        if CHECK_MODE == "full":
-            for label, days_left, prior_days, date_str in (
-                ("ssl", ssl_days, prev_ssl_days, ssl_date),
-                ("domain", domain_days, prev_domain_days, domain_date),
-            ):
-                if days_left is None or days_left == "":
-                    continue
-                days_left = int(days_left)
-
-                # If days-left jumped up significantly, treat it as renewed
-                # and clear any thresholds we'd previously alerted on.
-                try:
-                    if prior_days not in (None, "") and days_left > int(prior_days) + 5:
-                        alerted = {t for t in alerted if not t.startswith(label)}
-                except (ValueError, TypeError):
-                    pass
-
-                for threshold in EXPIRY_THRESHOLDS:
-                    key = f"{label}{threshold}"
-                    if days_left <= threshold and key not in alerted and not is_first_run:
-                        msg = (f"⏰ EXPIRY WARNING: {name} ({url}) {label.upper()} "
-                               f"expires in {days_left} days ({date_str})")
-                        send_zapier(expiry_webhook, msg)
-                        send_email(f"[Site Monitor] {label.upper()} expiry warning: {name}", msg, recipients)
-                        alerted.add(key)
-
-        row_data = [
-            name, url, new_status, now_str, fails,
-            ssl_date or "", ssl_days if ssl_days not in (None, "") else "",
-            domain_date or "", domain_days if domain_days not in (None, "") else "",
-            ",".join(sorted(alerted)),
-        ]
-
-        if prev_row:
-            status_ws.update(f"A{prev_row}:J{prev_row}", [row_data])
-        else:
-            status_ws.append_row(row_data)
-
-        print(f"{name}: {new_status} (SSL {ssl_days}d, Domain {domain_days}d)")
-
+    if status_updates:
+        status_ws.batch_update(status_updates)
+    if status_appends:
+        status_ws.append_rows(status_appends)
     if history_rows:
         history_ws.append_rows(history_rows)
+
+    cleanup_removed_sites(monitors, previous, status_ws, incidents_ws, open_incidents)
 
     if CHECK_MODE == "full":
         prune_history(spreadsheet)
         prune_incidents(spreadsheet)
+
+
+def cleanup_removed_sites(monitors, previous, status_ws, incidents_ws, open_incidents):
+    """Sites deleted or disabled in the Monitors tab: close any incident they
+    left open (ending it at their last real check, not now) and remove their
+    Status row so the dashboard stops showing them."""
+    active = {m["name"] for m in monitors}
+    removed = [(row_num, name, rec) for name, (row_num, rec) in previous.items() if name not in active]
+    for row_num, name, rec in removed:
+        if name in open_incidents:
+            inc_row, start_str = open_incidents.pop(name)
+            end_str = str(rec.get("Last Checked (UTC)") or "") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            close_incident(incidents_ws, inc_row, start_str, end_str)
+            print(f"{name}: closed incident left open after the site was removed from monitoring")
+    # Delete bottom-up so earlier row numbers stay valid.
+    for row_num, name, _ in sorted(removed, reverse=True):
+        status_ws.delete_rows(row_num)
+        print(f"{name}: removed from Status (no longer in Monitors)")
+
+
+def process_site(m, previous, open_incidents, incidents_ws, http_session,
+                 recipients, down_webhook, expiry_webhook, now_str, uk_time_str,
+                 history_rows, status_updates, status_appends):
+    name, url = m["name"], m["url"]
+    prev_row, prev = previous.get(name, (None, {}))
+    is_first_run = prev_row is None
+
+    prev_status = prev.get("Status", "")
+    prev_fails = int(prev.get("Consecutive Fails") or 0)
+    prev_alerted = str(prev.get("Alerted Thresholds") or "")
+    prev_ssl_days = prev.get("SSL Days Left")
+    prev_domain_days = prev.get("Domain Days Left")
+
+    # --- Uptime check (every run) ---
+    if name in UPTIMEROBOT_MONITOR_IDS:
+        is_up, detail = check_uptimerobot(UPTIMEROBOT_MONITOR_IDS[name])
+    else:
+        is_up, detail = check_http(url, http_session)
+    if is_up:
+        fails = 0
+        new_status = "UP"
+    else:
+        fails = prev_fails + 1
+        # Require 2 consecutive failures before calling it DOWN, so a
+        # single network blip doesn't trigger a false alarm.
+        new_status = "DOWN" if fails >= 2 else (prev_status or "UP")
+
+    history_rows.append([name, now_str, new_status, detail])
+
+    if not is_first_run:
+        if prev_status != "DOWN" and new_status == "DOWN":
+            msg = (f"<!here> \U0001F534 DOWN: {name} ({url}) is unreachable -- {detail}. "
+                   f"Detected: {uk_time_str}")
+            send_zapier(down_webhook, msg)
+            send_email(f"[Site Monitor] DOWN: {name}", msg, recipients)
+            # Open an incident record (if one isn't already open)
+            if name not in open_incidents:
+                incidents_ws.append_row([name, now_str, "", "", detail])
+        elif prev_status == "DOWN" and new_status == "UP":
+            msg = f"✅ RECOVERED: {name} ({url}) is back up as of {uk_time_str}"
+            send_zapier(down_webhook, msg)
+            send_email(f"[Site Monitor] Recovered: {name}", msg, recipients)
+            # Close the open incident record
+            if name in open_incidents:
+                row_num, start_str = open_incidents.pop(name)
+                close_incident(incidents_ws, row_num, start_str, now_str)
+        elif prev_status == "DOWN" and new_status == "DOWN":
+            # Still down from a previous run -- send a periodic reminder
+            # rather than staying silent for the whole outage.
+            if fails >= 2 and (fails - 2) % STILL_DOWN_REPEAT_EVERY == 0:
+                # Time it from the incident's start, not fails x 5 min:
+                # delayed or skipped runs would make that undercount.
+                down_for = "a while"
+                if name in open_incidents:
+                    try:
+                        start = datetime.strptime(open_incidents[name][1], "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+                        down_for = format_duration(datetime.now(timezone.utc) - start)
+                    except ValueError:
+                        pass
+                msg = (f"<!here> \U0001F534 STILL DOWN: {name} ({url}) has been unreachable "
+                       f"for {down_for} -- {detail}")
+                send_zapier(down_webhook, msg)
+                send_email(f"[Site Monitor] Still down: {name}", msg, recipients)
+
+    # --- SSL / domain expiry checks (only in "full" mode, once a day) ---
+    if CHECK_MODE == "full":
+        ssl_date, ssl_days = keep_last_good(check_ssl_expiry(url), prev.get("SSL Expiry Date"))
+        domain_date, domain_days = keep_last_good(check_domain_expiry(url), prev.get("Domain Expiry Date"))
+    else:
+        ssl_date, ssl_days = prev.get("SSL Expiry Date"), prev_ssl_days
+        domain_date, domain_days = prev.get("Domain Expiry Date"), prev_domain_days
+
+    alerted = set(t for t in prev_alerted.split(",") if t)
+
+    # SiteGround bot-block notices: one quiet Slack message (no @here, no
+    # email) when a block starts and one when it lifts. The "sgblock"
+    # token in Alerted Thresholds remembers we're mid-block between runs.
+    if detail == SG_BLOCK_DETAIL:
+        if "sgblock" not in alerted:
+            if not is_first_run:
+                send_zapier(down_webhook, (
+                    f"\U0001F7E0 BLOCKED: {name} ({url}) is being blocked by its host's "
+                    f"bot protection (SiteGround) -- the site is up, this is not an "
+                    f"outage. Detected: {uk_time_str}"))
+            alerted.add("sgblock")
+    elif "sgblock" in alerted:
+        if is_up:
+            send_zapier(down_webhook, (
+                f"{name} ({url}) is no longer being blocked by its host's "
+                f"bot protection as of {uk_time_str}"))
+        alerted.discard("sgblock")
+
+    if CHECK_MODE == "full":
+        for label, days_left, prior_days, date_str in (
+            ("ssl", ssl_days, prev_ssl_days, ssl_date),
+            ("domain", domain_days, prev_domain_days, domain_date),
+        ):
+            if days_left is None or days_left == "":
+                continue
+            days_left = int(days_left)
+
+            # If days-left jumped up significantly, treat it as renewed
+            # and clear any thresholds we'd previously alerted on.
+            try:
+                if prior_days not in (None, "") and days_left > int(prior_days) + 5:
+                    alerted = {t for t in alerted if not t.startswith(label)}
+            except (ValueError, TypeError):
+                pass
+
+            for threshold in EXPIRY_THRESHOLDS:
+                key = f"{label}{threshold}"
+                if days_left <= threshold and key not in alerted and not is_first_run:
+                    msg = (f"⏰ EXPIRY WARNING: {name} ({url}) {label.upper()} "
+                           f"expires in {days_left} days ({date_str})")
+                    send_zapier(expiry_webhook, msg)
+                    send_email(f"[Site Monitor] {label.upper()} expiry warning: {name}", msg, recipients)
+                    alerted.add(key)
+
+    row_data = [
+        name, url, new_status, now_str, fails,
+        ssl_date or "", ssl_days if ssl_days not in (None, "") else "",
+        domain_date or "", domain_days if domain_days not in (None, "") else "",
+        ",".join(sorted(alerted)),
+    ]
+
+    if prev_row:
+        status_updates.append({"range": f"A{prev_row}:J{prev_row}", "values": [row_data]})
+    else:
+        status_appends.append(row_data)
+
+    print(f"{name}: {new_status} (SSL {ssl_days}d, Domain {domain_days}d)")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,10 @@ on:
         description: 'Check mode: uptime or full'
         required: false
         default: 'full'
+      dry_run:
+        description: 'true = check everything but print writes/alerts instead of sending them'
+        required: false
+        default: 'false'
   # No native `schedule:` trigger here -- GitHub's own cron scheduler proved
   # unreliable for this (confirmed: zero automatic fires over 40+ minutes on
   # a */5 schedule). An external cron service (cron-job.org) calls the
@@ -49,4 +53,9 @@ jobs:
           ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
           ZAPIER_WEBHOOK_DOWNTIME: ${{ secrets.ZAPIER_WEBHOOK_DOWNTIME }}
           ZAPIER_WEBHOOK_EXPIRY: ${{ secrets.ZAPIER_WEBHOOK_EXPIRY }}
-        run: python monitor.py
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python tests/dry_run.py
+          else
+            python monitor.py
+          fi

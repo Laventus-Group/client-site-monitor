@@ -1,2 +1,6 @@
 # Claude memory plugin state -- local only
 .memsearch/
+
+# Local-only: Python cache, and chat exports (may contain secrets; repo is public)
+__pycache__/
+CHAT-EXPORT-*.md
