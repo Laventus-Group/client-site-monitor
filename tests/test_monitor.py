@@ -51,6 +51,11 @@ class KeepLastGood(unittest.TestCase):
         self.assertEqual(monitor.keep_last_good((None, None), "2027-01-01"), (None, None))
 
 
+class CleanAppPassword(unittest.TestCase):
+    def test_strips_bom_spaces_newline(self):
+        self.assertEqual(monitor.clean_app_password("﻿abcd efgh ijkl mnop\n"), "abcdefghijklmnop")
+
+
 class FormatDuration(unittest.TestCase):
     def test_ranges(self):
         self.assertEqual(monitor.format_duration(timedelta(minutes=45)), "45m")

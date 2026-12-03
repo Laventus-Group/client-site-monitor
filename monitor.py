@@ -543,11 +543,17 @@ def check_domain_expiry(url):
 # Alerting
 # ---------------------------------------------------------------------------
 
+def clean_app_password(value):
+    """Gmail shows app passwords as 'abcd efgh ijkl mnop'; copies can also
+    pick up a byte-order mark or a trailing newline. Keep the letters only."""
+    return "".join(ch for ch in value if ch.isascii() and not ch.isspace())
+
+
 def send_email(subject, body, recipients):
     if not recipients:
         return
     sender = os.environ["ALERT_EMAIL"]
-    password = os.environ["GMAIL_APP_PASSWORD"]
+    password = clean_app_password(os.environ["GMAIL_APP_PASSWORD"])
     msg = MIMEText(body)
     msg["Subject"] = subject
     msg["From"] = sender

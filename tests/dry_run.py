@@ -35,7 +35,7 @@ if os.environ.get("SMTP_TEST") == "true":
     # Log in to Gmail SMTP and stop -- sends nothing. Tries the STARTTLS
     # port the monitor uses and the SSL port, printing the full error.
     import smtplib
-    user, pw = os.environ["ALERT_EMAIL"], os.environ["GMAIL_APP_PASSWORD"]
+    user, pw = os.environ["ALERT_EMAIL"], monitor.clean_app_password(os.environ["GMAIL_APP_PASSWORD"])
     print(f"app password length: {len(pw)} (Gmail app passwords are 16 letters, spaces optional)")
     for label, connect in (
         ("587 STARTTLS", lambda: smtplib.SMTP("smtp.gmail.com", 587, timeout=20)),
