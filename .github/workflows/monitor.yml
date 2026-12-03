@@ -18,6 +18,13 @@ on:
   # directly. Don't re-add `schedule:` without removing the external cron
   # job first, or both will fire and double-write every check.
 
+# One live run at a time: overlapping runs would both read the same
+# Status/Incidents rows and then overwrite each other's writes.
+# Dry runs get their own group so they never hold up a real check.
+concurrency:
+  group: site-monitor-${{ github.event.inputs.dry_run == 'true' && 'dry' || 'live' }}
+  cancel-in-progress: false
+
 jobs:
   check:
     runs-on: ubuntu-latest
