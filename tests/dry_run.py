@@ -51,4 +51,21 @@ if os.environ.get("SMTP_TEST") == "true":
             print(f"{label}: {type(e).__name__}: {e}")
     sys.exit(0)
 
+if os.environ.get("EMAIL_TEST") == "true":
+    # Sends one real email, through the monitor's own send_email(), to the
+    # recipients listed in the Sheet's Settings tab. Nothing else runs.
+    import importlib
+    importlib.reload(monitor)  # undo the send_email stub above
+    sheet = monitor.get_sheets_client().open_by_key(monitor.SPREADSHEET_ID)
+    recipients = monitor.load_alert_emails(sheet)
+    note = os.environ.get("EMAIL_TEST_NOTE", "")
+    monitor.send_email(
+        "[Site Monitor] Test email",
+        "This is a test from the Client Site Monitor. If you can read this, email alerts work again.\n\n"
+        + (note + "\n" if note else ""),
+        recipients,
+    )
+    print(f"Test email sent to {len(recipients)} recipient(s)")
+    sys.exit(0)
+
 monitor.main()
