@@ -63,7 +63,7 @@ MAINTENANCE_SHEET_NAME = "Maintenance"
 STATUS_HEADERS = [
     "Name", "URL", "Status", "Last Checked (UTC)", "Consecutive Fails",
     "SSL Expiry Date", "SSL Days Left", "Domain Expiry Date", "Domain Days Left",
-    "Alerted Thresholds", "Response (ms)", "Slow Streak", "Detail",
+    "Alerted Thresholds", "Response (ms)", "Slow Streak", "Detail", "SSL Issuer",
 ]
 
 # Optional per-site columns on the Monitors tab (added to the header row
@@ -115,6 +115,8 @@ SG_BLOCK_DETAIL = "HTTP 403 (SiteGround bot block)"
 # aren't blocked there, so for these we ask UptimeRobot's API what it saw
 # instead of making our own HTTP request. Map: our Monitors-tab name ->
 # UptimeRobot monitor ID.
+UPTIMEROBOT_UNKNOWN_DETAIL = "UptimeRobot monitor paused -- status unknown"
+
 UPTIMEROBOT_MONITOR_IDS = {
     "MZR (Blocked Drains Birmingham)": 795514069,
 }
@@ -496,6 +498,11 @@ def check_uptimerobot(monitor_id):
         status = data["monitors"][0]["status"]
         if status in (8, 9):
             return False, "UptimeRobot: down"
+        if status in (0, 1):
+            # Paused / not checked yet on UptimeRobot's side: we genuinely
+            # don't know. Not raised as DOWN, but the detail text makes the
+            # dashboard show it as "Unknown" instead of a reassuring "Up".
+            return True, UPTIMEROBOT_UNKNOWN_DETAIL
         return True, "UptimeRobot: up"
     except (requests.RequestException, ValueError, KeyError, IndexError) as e:
         return False, f"UptimeRobot check failed: {type(e).__name__}"
@@ -603,6 +610,9 @@ def check_site(m, session):
     return False, f"{detail} (Cloudflare: {cf_detail})", ms
 
 
+ssl_issuers = {}  # url -> certificate issuer org, filled by check_ssl_expiry()
+
+
 def check_ssl_expiry(url):
     """Returns (expiry_date_str, days_left) or (None, None) if not https."""
     if not url.lower().startswith("https://"):
@@ -615,6 +625,8 @@ def check_ssl_expiry(url):
                 cert = ssock.getpeercert()
         expiry = datetime.strptime(cert["notAfter"], "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
         days_left = (expiry - datetime.now(timezone.utc)).days
+        issuer = dict(item for rdn in cert.get("issuer", ()) for item in rdn)
+        ssl_issuers[url] = issuer.get("organizationName") or issuer.get("commonName") or ""
         return expiry.strftime("%Y-%m-%d"), days_left
     except Exception:
         return "ERROR", None
@@ -1016,10 +1028,11 @@ def process_site(m, ctx):
         domain_date or "", domain_days if domain_days not in (None, "") else "",
         ",".join(sorted(alerted)),
         ms if ms is not None else "", slow_streak, detail,
+        ssl_issuers.get(url) or prev.get("SSL Issuer") or "",
     ]
 
     if prev_row:
-        ctx["status_updates"].append({"range": f"A{prev_row}:M{prev_row}", "values": [row_data]})
+        ctx["status_updates"].append({"range": f"A{prev_row}:N{prev_row}", "values": [row_data]})
     else:
         ctx["status_appends"].append(row_data)
 
