@@ -385,7 +385,8 @@ function siteState(r) {
 }
 const LABEL = { up: "Up", down: "Down", slow: "Slow", blocked: "Blocked", unknown: "Unknown", maint: "Maintenance", paused: "Paused", stale: "Stale" };
 const ORDER = { down: 0, slow: 1, blocked: 2, unknown: 3, maint: 4, up: 5, stale: 6, paused: 7 };
-const FILTERS = [["all", "All", () => true], ["up", "Up", s => s === "up"], ["down", "Down", s => s === "down"],
+// "All" leaves out paused sites (switched off in the Sheet); the Paused chip shows them.
+const FILTERS = [["all", "All", s => s !== "paused"], ["up", "Up", s => s === "up"], ["down", "Down", s => s === "down"],
   ["issues", "Issues", s => ["slow", "blocked", "unknown"].includes(s)], ["maint", "Maintenance", s => s === "maint"],
   ["off", "Paused", s => ["paused", "stale"].includes(s)]];
 
