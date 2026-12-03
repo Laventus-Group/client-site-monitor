@@ -13,7 +13,7 @@
   :root {
     --bg: #f4f5f7; --card: #ffffff; --border: #e5e7eb; --soft: #f8f9fb;
     --text: #1a1a1a; --muted: #6b7280; --faint: #9ca3af;
-    --up: #22c55e; --up-text: #15803d; --minor: #f5b400; --partial: #f97316; --down: #ef4444; --down-text: #dc2626;
+    --up: #3bd671; --up-text: #15803d; --minor: #f5b400; --partial: #f97316; --down: #ef4444; --down-text: #dc2626;
     --maint: #6366f1; --maint-text: #4f46e5; --maint-bg: #e0e7ff; --empty: #e5e7eb;
     --warn-bg: #fef3c7; --warn-text: #b45309; --crit-bg: #fee2e2; --crit-text: #b91c1c; --ok-bg: #dcfce7;
     --accent: #2563eb; --accent-soft: rgba(37, 99, 235, 0.10); --dark-btn: #1a1a1a; --dark-btn-text: #fff;
@@ -78,7 +78,7 @@
 
   /* ---- monitor list ---- */
   .list { background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
-  .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto; column-gap: 18px; align-items: center;
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) 270px; column-gap: 18px; align-items: center;
          padding: 13px 18px; border-bottom: 1px solid var(--border); cursor: pointer; }
   .row:hover { background: var(--soft); }
   .site:last-child .row, .site:last-child .preview { border-bottom: none; }
@@ -101,7 +101,7 @@
   .st { font-weight: 700; }
   .t-up { color: var(--up-text); } .t-down { color: var(--down-text); } .t-slow, .t-blocked, .t-unknown { color: var(--warn-text); }
   .t-maint { color: var(--maint-text); } .t-paused, .t-stale { color: var(--muted); }
-  .rstats { display: flex; gap: 14px; justify-content: flex-end; align-items: center; }
+  .rstats { display: flex; gap: 14px; justify-content: flex-end; align-items: center; min-width: 0; }
   .rstat { text-align: right; }
   .rstat b { font-size: 13px; display: block; white-space: nowrap; }
   .rstat > span { font-size: 10px; color: var(--faint); text-transform: uppercase; letter-spacing: .03em; }
@@ -109,15 +109,15 @@
   .exp-mini .pill { font-size: 11px; padding: 1px 6px; }
 
   /* ---- uptime bars (UptimeRobot style: rounded pills with gaps) ---- */
-  .bar { display: flex; align-items: stretch; height: 26px; gap: 3px; }
-  .bar.dense { gap: 2px; }
-  .bar.lg { height: 38px; gap: 4px; }
-  .bar.lg.dense { gap: 2px; }
-  .bar i { flex: 1; min-width: 2px; border-radius: 3px; background: var(--empty); transition: transform .12s, filter .12s; }
-  .bar.lg i { border-radius: 4px; }
-  .bar i:hover { transform: scaleY(1.12); filter: brightness(1.08); }
-  .bar i.up { background: var(--up); } .bar i.minor { background: var(--minor); } .bar i.partial { background: var(--partial); }
-  .bar i.major { background: var(--down); } .bar i.maint { background: var(--maint); }
+  .bar { display: flex; align-items: stretch; height: 24px; --pw: 6px; }
+  .bar.mid { --pw: 5px; } .bar.dense { --pw: 3px; }
+  .bar.lg { height: 34px; --pw: 14px; } .bar.lg.mid { --pw: 11px; } .bar.lg.dense { --pw: 5px; }
+  .bar i { flex: 1 1 0; display: flex; justify-content: center; cursor: default; --c: var(--empty); }
+  .bar i::after { content: ""; width: var(--pw); height: 100%; border-radius: 999px; background: var(--c);
+                  transition: transform .12s, filter .12s; }
+  .bar i:hover::after { transform: scaleY(1.15); filter: brightness(1.12); }
+  .bar i.up { --c: var(--up); } .bar i.minor { --c: var(--minor); } .bar i.partial { --c: var(--partial); }
+  .bar i.major { --c: var(--down); } .bar i.maint { --c: var(--maint); }
   .bar-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 5px; font-size: 11px; color: var(--faint); }
   .bar-foot .line { flex: 1; height: 1px; background: var(--border); }
   .bar-foot b { color: var(--muted); font-weight: 600; }
@@ -279,12 +279,11 @@ function windows(site, rng, dailyRows) {
   const now = Date.now(), out = [];
   if (rng === "24h") {
     const bm = rowMap(data.buckets[site]), slot = data.slotSeconds;
-    const hour = Math.floor(now / 3600000) * 3600;
-    for (let i = 23; i >= 0; i--) {
-      const s = hour - i * 3600, rows = [];
-      for (let t = s; t < s + 3600; t += slot) rows.push(bm.get(t));
-      out.push({ from: s * 1000, to: (s + 3600) * 1000, m: merge(rows),
-                 label: `${fmtDay(s * 1000)}, ${fmtTime(s * 1000)}–${fmtTime((s + 3600) * 1000)}` });
+    const cur = Math.floor(now / 1000 / slot) * slot;
+    for (let i = 47; i >= 0; i--) {
+      const s = cur - i * slot;
+      out.push({ from: s * 1000, to: (s + slot) * 1000, m: merge([bm.get(s)]),
+                 label: `${fmtDay(s * 1000)}, ${fmtTime(s * 1000)}–${fmtTime((s + slot) * 1000)}` });
     }
   } else if (rng === "7d") {
     const blk = data.weekBlockSeconds, wm = rowMap(data.week[site]);
@@ -338,7 +337,7 @@ function bar(site, rng, opts = {}) {
   const total = cnt > 0 ? (cnt - dn) / cnt * 100 : null;
   const segs = ws.map(w => { const c = segClass(w.m); return `<i class="${c}" data-tip="${esc(tipFor(w, c, site))}"></i>`; }).join("");
   const span = { "24h": "24 hours ago", "7d": "7 days ago", "30d": "30 days ago" }[rng] || `${ws.length} days ago`;
-  return `<div class="bar${opts.lg ? " lg" : ""}${ws.length > 40 ? " dense" : ""}" aria-label="${esc(site)}: ${pct(total)} uptime over ${span.replace(" ago", "")}">${segs}</div>
+  return `<div class="bar${opts.lg ? " lg" : ""}${ws.length > 60 ? " dense" : ws.length > 30 ? " mid" : ""}" aria-label="${esc(site)}: ${pct(total)} uptime over ${span.replace(" ago", "")}">${segs}</div>
     <div class="bar-foot"><span>${span}</span><span class="line"></span><b>${pct(total)}</b><span class="line"></span><span>${rng === "24h" ? "now" : "today"}</span></div>`;
 }
 
