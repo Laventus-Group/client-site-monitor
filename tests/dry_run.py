@@ -31,4 +31,24 @@ for name in ("update", "batch_update", "append_row", "append_rows", "delete_rows
 monitor.send_email = lambda subject, body, recipients: print(f"[DRY email to {len(recipients)}] {subject} :: {body}")
 monitor.send_zapier = lambda url, message: print(f"[DRY slack{'' if url else ' (no webhook)'}] {message}")
 
+if os.environ.get("SMTP_TEST") == "true":
+    # Log in to Gmail SMTP and stop -- sends nothing. Tries the STARTTLS
+    # port the monitor uses and the SSL port, printing the full error.
+    import smtplib
+    user, pw = os.environ["ALERT_EMAIL"], os.environ["GMAIL_APP_PASSWORD"]
+    print(f"app password length: {len(pw)} (Gmail app passwords are 16 letters, spaces optional)")
+    for label, connect in (
+        ("587 STARTTLS", lambda: smtplib.SMTP("smtp.gmail.com", 587, timeout=20)),
+        ("465 SSL", lambda: smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20)),
+    ):
+        try:
+            with connect() as s:
+                if label.startswith("587"):
+                    s.starttls()
+                s.login(user, pw)
+                print(f"{label}: LOGIN OK")
+        except Exception as e:
+            print(f"{label}: {type(e).__name__}: {e}")
+    sys.exit(0)
+
 monitor.main()

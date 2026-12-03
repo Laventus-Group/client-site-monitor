@@ -22,7 +22,7 @@ on:
 # Status/Incidents rows and then overwrite each other's writes.
 # Dry runs get their own group so they never hold up a real check.
 concurrency:
-  group: site-monitor-${{ github.event.inputs.dry_run == 'true' && 'dry' || 'live' }}
+  group: site-monitor-${{ (github.event.inputs.dry_run == 'true' || github.event.inputs.dry_run == 'smtp') && 'dry' || 'live' }}
   cancel-in-progress: false
 
 jobs:
@@ -61,7 +61,9 @@ jobs:
           ZAPIER_WEBHOOK_DOWNTIME: ${{ secrets.ZAPIER_WEBHOOK_DOWNTIME }}
           ZAPIER_WEBHOOK_EXPIRY: ${{ secrets.ZAPIER_WEBHOOK_EXPIRY }}
         run: |
-          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+          if [ "${{ github.event.inputs.dry_run }}" = "smtp" ]; then
+            SMTP_TEST=true python tests/dry_run.py
+          elif [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             python tests/dry_run.py
           else
             python monitor.py
