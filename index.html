@@ -4,247 +4,360 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Client Site Monitor</title>
+<script>
+  // Set the theme before first paint so dark mode doesn't flash white.
+  document.documentElement.setAttribute("data-theme", localStorage.getItem("dashboardTheme") ||
+    (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+</script>
 <style>
   :root {
-    --bg: #f4f5f7; --card-bg: #ffffff; --border: #e5e7eb;
-    --text: #1a1a1a; --text-muted: #6b7280; --text-faint: #9ca3af;
-    --up: #22c55e; --up-text: #16a34a; --down: #ef4444; --down-text: #dc2626;
-    --amber: #f59e0b; --warn-bg: #fef3c7; --warn-text: #b45309;
-    --critical-bg: #fee2e2; --critical-text: #b91c1c;
-    --maint: #6366f1; --maint-text: #4f46e5; --maint-bg: #e0e7ff;
-    --row-hover: #fafafa; --tab-active-bg: #1a1a1a; --tab-active-text: #ffffff;
-    --tick-empty: #e5e7eb; --chart-line: #2563eb; --chart-fill: rgba(37, 99, 235, 0.10);
+    --bg: #f4f5f7; --card: #ffffff; --border: #e5e7eb; --soft: #f8f9fb;
+    --text: #1a1a1a; --muted: #6b7280; --faint: #9ca3af;
+    --up: #22c55e; --up-text: #15803d; --minor: #f5b400; --partial: #f97316; --down: #ef4444; --down-text: #dc2626;
+    --maint: #6366f1; --maint-text: #4f46e5; --maint-bg: #e0e7ff; --empty: #e5e7eb;
+    --warn-bg: #fef3c7; --warn-text: #b45309; --crit-bg: #fee2e2; --crit-text: #b91c1c; --ok-bg: #dcfce7;
+    --accent: #2563eb; --accent-soft: rgba(37, 99, 235, 0.10); --dark-btn: #1a1a1a; --dark-btn-text: #fff;
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
   }
   [data-theme="dark"] {
-    --bg: #0f1115; --card-bg: #191b20; --border: #2a2d34;
-    --text: #e6e7eb; --text-muted: #9ca3af; --text-faint: #6b7280;
-    --up-text: #4ade80; --down-text: #f87171;
-    --warn-bg: #3f2d0a; --warn-text: #fbbf24; --critical-bg: #3f1414; --critical-text: #fca5a5;
-    --maint-text: #a5b4fc; --maint-bg: #1e1b4b;
-    --row-hover: #20232a; --tab-active-bg: #e6e7eb; --tab-active-text: #0f1115;
-    --tick-empty: #2a2d34; --chart-line: #60a5fa; --chart-fill: rgba(96, 165, 250, 0.12);
+    --bg: #0f1115; --card: #181a1f; --border: #2a2d34; --soft: #1e2026;
+    --text: #e6e7eb; --muted: #9ca3af; --faint: #6b7280;
+    --up-text: #4ade80; --down-text: #f87171; --maint-text: #a5b4fc; --maint-bg: #1e1b4b; --empty: #2a2d34;
+    --warn-bg: #3f2d0a; --warn-text: #fbbf24; --crit-bg: #3f1414; --crit-text: #fca5a5; --ok-bg: #12301d;
+    --accent: #60a5fa; --accent-soft: rgba(96, 165, 250, 0.14); --dark-btn: #e6e7eb; --dark-btn-text: #0f1115;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-         background: var(--bg); color: var(--text); padding: 30px 20px; }
-  .wrap { max-width: 1040px; margin: 0 auto; }
-  .top-row { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-bottom: 6px; }
-  h1 { font-size: 22px; margin: 0; }
-  .subtitle { color: var(--text-muted); font-size: 13px; margin-bottom: 14px; }
-  .top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-  .btn-pill { font-size: 13px; color: #2563eb; text-decoration: none; border: 1px solid #93c5fd; background: transparent;
-              padding: 6px 12px; border-radius: 8px; white-space: nowrap; cursor: pointer; font-family: inherit; }
-  [data-theme="dark"] .btn-pill { color: #93c5fd; border-color: #3b5480; }
-  .btn-pill:hover { background: rgba(37, 99, 235, 0.08); }
+         background: var(--bg); color: var(--text); padding: 26px 20px 40px; font-size: 14px; }
+  a { color: inherit; }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  .top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+  h1 { font-size: 21px; margin: 0; }
+  h1 a { text-decoration: none; }
+  .top-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .fresh { font-size: 12px; padding: 5px 10px; border-radius: 999px; background: var(--ok-bg); color: var(--up-text); font-weight: 600; }
+  .fresh.late { background: var(--warn-bg); color: var(--warn-text); }
+  .fresh.dead { background: var(--crit-bg); color: var(--crit-text); }
+  .btn { font-size: 13px; color: var(--accent); text-decoration: none; border: 1px solid var(--border); background: var(--card);
+         padding: 6px 12px; border-radius: 8px; white-space: nowrap; cursor: pointer; font-family: inherit; }
+  .btn:hover { border-color: var(--accent); }
 
-  .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
-  .tabs, .seg { display: flex; gap: 6px; }
-  .tab-btn, .seg-btn { font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border);
-                       background: var(--card-bg); color: var(--text-muted); cursor: pointer; font-family: inherit; }
-  .seg-btn { font-weight: 500; padding: 5px 11px; font-size: 12px; }
-  .tab-btn.active, .seg-btn.active { background: var(--tab-active-bg); color: var(--tab-active-text); border-color: var(--tab-active-bg); }
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .toolbar .grow { flex: 1; }
+  .seg { display: inline-flex; background: var(--card); border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 2px; }
+  .seg button { font: inherit; font-size: 12px; font-weight: 600; padding: 5px 11px; border: 0; border-radius: 6px; background: none;
+                color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .seg button.on { background: var(--dark-btn); color: var(--dark-btn-text); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { font: inherit; font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border);
+          background: var(--card); color: var(--muted); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+  .chip .n { color: var(--text); }
+  .chip.on { background: var(--dark-btn); color: var(--dark-btn-text); border-color: var(--dark-btn); }
+  .chip.on .n { color: inherit; }
+  .search { font: inherit; font-size: 13px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+            color: var(--text); width: 190px; }
+  select.sort { font: inherit; font-size: 12px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); }
 
-  .summary-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
-  @media (max-width: 760px) { .summary-row { grid-template-columns: repeat(2, 1fr); } }
-  .summary-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 16px; }
-  .summary-card .num { font-size: 20px; font-weight: 700; }
-  .summary-card .label { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
-  .summary-card.good .num { color: var(--up-text); }
-  .summary-card.bad .num { color: var(--down-text); }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 760px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; box-shadow: var(--shadow); }
+  .card .num { font-size: 21px; font-weight: 700; }
+  .card .label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .good .num { color: var(--up-text); } .bad .num { color: var(--down-text); }
 
-  .panel { background: var(--card-bg); border-radius: 10px; padding: 10px 16px; margin-bottom: 12px; border: 1px solid var(--border); }
-  .panel.critical { border-color: var(--critical-text); }
-  .panel.maint { border-color: var(--maint); }
-  .panel-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 6px; }
-  .panel.critical .panel-title { color: var(--critical-text); }
-  .panel.maint .panel-title { color: var(--maint-text); }
-  .panel-item { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 4px 0; gap: 10px; }
-  .panel-item + .panel-item { border-top: 1px solid var(--border); }
-  .panel-item .name { font-weight: 600; }
-  .panel-item .detail { color: var(--text-muted); font-size: 12px; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 16px; margin-bottom: 12px; }
+  .panel.crit { border-color: var(--crit-text); } .panel.maint { border-color: var(--maint); }
+  .panel-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; margin-bottom: 4px; }
+  .panel.crit .panel-title { color: var(--crit-text); } .panel.maint .panel-title { color: var(--maint-text); }
+  .pitem { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
+  .pitem + .pitem { border-top: 1px solid var(--border); }
   .pill { font-weight: 700; padding: 2px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; }
-  .pill.warn { background: var(--warn-bg); color: var(--warn-text); }
-  .pill.critical { background: var(--critical-bg); color: var(--critical-text); }
-  .pill.maint { background: var(--maint-bg); color: var(--maint-text); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn-text); } .pill.crit { background: var(--crit-bg); color: var(--crit-text); }
+  .pill.maint { background: var(--maint-bg); color: var(--maint-text); } .pill.ok { background: var(--ok-bg); color: var(--up-text); }
+  .muted { color: var(--muted); } .faint { color: var(--faint); } .small { font-size: 12px; }
 
-  .count-bar { display: flex; align-items: center; gap: 14px; background: var(--card-bg); border: 1px solid var(--border);
-               border-radius: 10px; padding: 10px 16px; margin-bottom: 16px; font-size: 13px; flex-wrap: wrap; }
-  .count-bar b { font-size: 15px; }
-  .count-item { display: flex; align-items: center; gap: 6px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
-  .dot.up { background: var(--up); } .dot.down { background: var(--down); } .dot.warn { background: var(--amber); }
-  .dot.maint { background: var(--maint); } .dot.grey { background: var(--text-faint); }
+  /* ---- monitor list ---- */
+  .list { background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto; column-gap: 18px; align-items: center;
+         padding: 13px 18px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .row:hover { background: var(--soft); }
+  .site:last-child .row, .site:last-child .preview { border-bottom: none; }
+  @media (max-width: 820px) { .row { grid-template-columns: 1fr; row-gap: 10px; } .rstats { justify-content: flex-start !important; } }
+  .who { display: flex; gap: 11px; align-items: center; min-width: 0; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; position: relative; }
+  .dot.up { background: var(--up); } .dot.down { background: var(--down); }
+  .dot.slow, .dot.blocked, .dot.unknown { background: var(--minor); } .dot.maint { background: var(--maint); }
+  .dot.paused, .dot.stale { background: var(--faint); }
+  .dot.up::after, .dot.down::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit; animation: ping 2.4s ease-out infinite; }
+  @keyframes ping { 0% { transform: scale(1); opacity: .55; } 80%, 100% { transform: scale(2.4); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .dot::after { animation: none !important; } }
+  .fav { width: 20px; height: 20px; border-radius: 5px; flex-shrink: 0; position: relative; background: var(--soft); border: 1px solid var(--border);
+         font-size: 11px; font-weight: 700; color: var(--muted); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .fav img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--card); }
+  .name-block { min-width: 0; }
+  .name { font-weight: 600; font-size: 14px; text-decoration: none; color: var(--text); }
+  .name:hover { text-decoration: underline; }
+  .meta { font-size: 12px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .st { font-weight: 700; }
+  .t-up { color: var(--up-text); } .t-down { color: var(--down-text); } .t-slow, .t-blocked, .t-unknown { color: var(--warn-text); }
+  .t-maint { color: var(--maint-text); } .t-paused, .t-stale { color: var(--muted); }
+  .rstats { display: flex; gap: 14px; justify-content: flex-end; align-items: center; }
+  .rstat { text-align: right; }
+  .rstat b { font-size: 13px; display: block; white-space: nowrap; }
+  .rstat > span { font-size: 10px; color: var(--faint); text-transform: uppercase; letter-spacing: .03em; }
+  .exp-mini { display: flex; gap: 4px; }
+  .exp-mini .pill { font-size: 11px; padding: 1px 6px; }
 
-  .list { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-  .row { display: grid; grid-template-columns: 1fr 1.15fr 1fr; column-gap: 14px; align-items: start; padding: 14px 18px;
-         border-bottom: 1px solid var(--border); cursor: pointer; }
-  .row:hover { background: var(--row-hover); }
-  .site:last-child .row, .site:last-child .detail-pane { border-bottom: none; }
-  @media (max-width: 760px) { .row { grid-template-columns: 1fr; row-gap: 10px; } .row-right { text-align: left !important; } .stat-boxes { justify-content: flex-start !important; } }
-  .row-left { display: flex; gap: 10px; min-width: 0; }
-  .status-icon { width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-                 flex-shrink: 0; font-size: 13px; color: #fff; font-weight: 700; margin-top: 2px; }
-  .s-up { background: var(--up); } .s-down { background: var(--down); } .s-slow, .s-blocked { background: var(--amber); }
-  .s-maint { background: var(--maint); } .s-paused, .s-stale { background: var(--text-faint); }
-  .row-main { min-width: 0; }
-  .row-name { font-weight: 600; font-size: 14px; color: var(--text); text-decoration: none; }
-  .row-name:hover { text-decoration: underline; }
-  .row-meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; flex-wrap: wrap; font-size: 12px; color: var(--text-faint); }
-  .tag { font-size: 10px; font-weight: 700; color: var(--text-muted); background: var(--bg); border: 1px solid var(--border);
-         border-radius: 4px; padding: 1px 6px; }
+  /* ---- uptime bars (UptimeRobot style: rounded pills with gaps) ---- */
+  .bar { display: flex; align-items: stretch; height: 26px; gap: 3px; }
+  .bar.dense { gap: 2px; }
+  .bar.lg { height: 38px; gap: 4px; }
+  .bar.lg.dense { gap: 2px; }
+  .bar i { flex: 1; min-width: 2px; border-radius: 3px; background: var(--empty); transition: transform .12s, filter .12s; }
+  .bar.lg i { border-radius: 4px; }
+  .bar i:hover { transform: scaleY(1.12); filter: brightness(1.08); }
+  .bar i.up { background: var(--up); } .bar i.minor { background: var(--minor); } .bar i.partial { background: var(--partial); }
+  .bar i.major { background: var(--down); } .bar i.maint { background: var(--maint); }
+  .bar-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 5px; font-size: 11px; color: var(--faint); }
+  .bar-foot .line { flex: 1; height: 1px; background: var(--border); }
+  .bar-foot b { color: var(--muted); font-weight: 600; }
 
-  .bar { display: grid; align-items: end; height: 24px; margin-top: 6px; gap: 1px; }
-  .bar .tick { height: 100%; border-radius: 1px; background: var(--tick-empty); }
-  .bar-labels { display: flex; justify-content: space-between; margin-top: 3px; font-size: 9px; color: var(--text-faint); }
+  #tip { position: fixed; z-index: 50; pointer-events: none; background: var(--card); color: var(--text); border: 1px solid var(--border);
+         border-radius: 10px; padding: 9px 12px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.14); max-width: 280px; display: none; line-height: 1.45; }
+  #tip .tt { font-weight: 700; margin-bottom: 3px; }
+  #tip .row2 { display: flex; justify-content: space-between; gap: 14px; }
+  #tip .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
 
-  .row-right { text-align: right; min-width: 0; }
-  .status-label { font-size: 13px; font-weight: 700; }
-  .t-up { color: var(--up-text); } .t-down { color: var(--down-text); } .t-slow, .t-blocked { color: var(--warn-text); }
-  .t-maint { color: var(--maint-text); } .t-paused, .t-stale { color: var(--text-muted); }
-  .status-detail { font-size: 11px; color: var(--text-muted); margin-top: 1px; overflow-wrap: anywhere; }
-  .stat-boxes { display: flex; gap: 6px; margin-top: 6px; justify-content: flex-end; flex-wrap: wrap; }
-  .stat-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; text-align: center; min-width: 64px; }
-  .stat-num { font-size: 13px; font-weight: 700; }
-  .stat-label { font-size: 9px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.02em; margin-top: 1px; }
+  .preview { display: none; padding: 4px 18px 16px 52px; border-bottom: 1px solid var(--border); background: var(--soft); }
+  .site.open .preview { display: block; }
+  .pv-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 18px; }
+  @media (max-width: 820px) { .pv-grid { grid-template-columns: 1fr; } .preview { padding-left: 18px; } }
+  .h-sm { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin: 10px 0 6px; }
+  .open-link { display: inline-block; margin-top: 10px; font-weight: 600; font-size: 13px; color: var(--accent); text-decoration: none; }
+  .open-link:hover { text-decoration: underline; }
 
-  .detail-pane { display: none; padding: 4px 18px 18px 54px; border-bottom: 1px solid var(--border); background: var(--row-hover); }
-  .site.open .detail-pane { display: block; }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  @media (max-width: 760px) { .charts { grid-template-columns: 1fr; } .detail-pane { padding-left: 18px; } }
-  .chart-title { font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; margin: 10px 0 4px; }
-  .chart svg { width: 100%; height: 110px; display: block; }
-  .chart .axis { font-size: 9px; fill: var(--text-faint); }
-  .site-incidents { margin-top: 10px; font-size: 12px; color: var(--text-muted); }
-  .site-incidents div + div { margin-top: 3px; }
+  /* ---- charts ---- */
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart .axis { font-size: 10px; fill: var(--faint); }
+  .chart .readout { position: absolute; top: 0; pointer-events: none; font-size: 11px; background: var(--card); border: 1px solid var(--border);
+                    border-radius: 7px; padding: 4px 8px; white-space: nowrap; display: none; box-shadow: 0 4px 12px rgba(0,0,0,.10); }
+  .chart-empty { font-size: 12px; color: var(--muted); padding: 30px 0; text-align: center; }
 
-  .incident-day { font-size: 12px; font-weight: 700; color: var(--text-muted); padding: 12px 18px 4px; text-transform: uppercase; }
-  .incident-row { display: flex; align-items: center; gap: 14px; padding: 10px 18px; border-bottom: 1px solid var(--border); }
-  .incident-icon { width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-                   flex-shrink: 0; color: #fff; font-weight: 700; font-size: 12px; }
-  .incident-main { flex: 1; min-width: 0; }
-  .incident-name { font-weight: 600; font-size: 14px; }
-  .incident-time { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  /* ---- site page ---- */
+  .back { display: inline-block; margin-bottom: 14px; font-size: 13px; color: var(--muted); text-decoration: none; }
+  .back:hover { color: var(--text); }
+  .hero { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center; }
+  .hero-l { display: flex; gap: 14px; align-items: center; min-width: 0; }
+  .hero .dot { width: 18px; height: 18px; }
+  .hero h2 { margin: 0; font-size: 22px; }
+  .hero .url { font-size: 13px; color: var(--accent); text-decoration: none; }
+  .hero-status { font-size: 15px; margin-top: 4px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 820px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+  .sec { margin-bottom: 12px; }
+  .sec-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .sec-head h3 { margin: 0; font-size: 14px; }
+  table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.t th { text-align: left; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; font-weight: 700;
+               padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  table.t td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  table.t tr:last-child td { border-bottom: none; }
+  table.t td.r, table.t th.r { text-align: right; }
+  .kv { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; font-size: 13px; }
+  .kv + .kv { border-top: 1px solid var(--border); }
+  .big { font-size: 26px; font-weight: 700; }
+  .statline { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .statline b { display: block; font-size: 15px; color: var(--text); }
+  .tbl-wrap { overflow-x: auto; }
+
+  /* ---- incidents tab ---- */
+  .inc-day { font-size: 12px; font-weight: 700; color: var(--muted); padding: 12px 18px 4px; text-transform: uppercase; }
+  .inc-row { display: flex; align-items: center; gap: 14px; padding: 10px 18px; border-bottom: 1px solid var(--border); }
+  .inc-row:last-child { border-bottom: none; }
+  .inc-main { flex: 1; min-width: 0; }
   .badge { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; flex-shrink: 0; }
-  .badge.ongoing { background: var(--critical-bg); color: var(--critical-text); }
-  .badge.resolved { background: var(--bg); color: var(--text-muted); border: 1px solid var(--border); }
+  .badge.on { background: var(--crit-bg); color: var(--crit-text); }
+  .badge.off { background: var(--soft); color: var(--muted); border: 1px solid var(--border); }
 
-  .state { text-align: center; padding: 60px 20px; color: var(--text-muted); }
+  .state { text-align: center; padding: 50px 20px; color: var(--muted); }
   .state.error { color: var(--down-text); }
-  .refresh-note { margin-top: 10px; font-size: 12px; color: var(--warn-text); text-align: center; }
-  .refresh-note:empty { display: none; }
-  footer { margin-top: 14px; font-size: 11px; color: var(--text-faint); text-align: center; }
+  .skel { height: 58px; border-bottom: 1px solid var(--border); background: linear-gradient(90deg, var(--card) 0%, var(--soft) 50%, var(--card) 100%);
+          background-size: 200% 100%; animation: sh 1.2s linear infinite; }
+  @keyframes sh { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  .note { margin-top: 10px; font-size: 12px; color: var(--warn-text); text-align: center; }
+  .note:empty { display: none; }
+  footer { margin-top: 16px; font-size: 11px; color: var(--faint); text-align: center; }
+  kbd { font-size: 10px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--faint); }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="top-row">
-    <div>
-      <h1>Client Site Monitor</h1>
-      <div class="subtitle">Uptime, response time, SSL &amp; domain expiry across all monitored client sites</div>
-    </div>
+  <div class="top">
+    <h1><a href="#/">Client Site Monitor</a></h1>
     <div class="top-actions">
-      <button class="btn-pill" id="theme-toggle">Dark mode</button>
-      <a class="btn-pill" href="https://docs.google.com/spreadsheets/d/1kGXRxCouDyVG_I_FNn0ERpTnsoxgKSjKfdUoDQ6i_ns/edit" target="_blank" rel="noopener">Edit sites, alerts &amp; maintenance &rarr;</a>
+      <span id="fresh" class="fresh" style="display:none"></span>
+      <a class="btn" href="#/incidents" id="nav-inc">Incidents</a>
+      <button class="btn" id="theme-toggle"></button>
+      <a class="btn" href="https://docs.google.com/spreadsheets/d/1kGXRxCouDyVG_I_FNn0ERpTnsoxgKSjKfdUoDQ6i_ns/edit" target="_blank" rel="noopener">Edit sites &amp; maintenance &#8599;</a>
     </div>
   </div>
-
-  <div class="toolbar">
-    <div class="tabs">
-      <button class="tab-btn active" data-tab="monitors">Monitors</button>
-      <button class="tab-btn" data-tab="incidents">Incidents</button>
-    </div>
-    <div class="seg" id="range-seg" title="History bar range">
-      <button class="seg-btn active" data-range="24h">24 hours</button>
-      <button class="seg-btn" data-range="90d">90 days</button>
-    </div>
-  </div>
-
-  <div id="view-monitors">
-    <div id="summary" class="summary-row"></div>
-    <div id="maint-panel"></div>
-    <div id="expiring-panel"></div>
-    <div id="countbar" class="count-bar"></div>
-    <div id="content"><div class="state">Loading status data&hellip;</div></div>
-  </div>
-  <div id="view-incidents" style="display:none;">
-    <div id="incidents-content"><div class="state">Loading incident history&hellip;</div></div>
-  </div>
-
-  <div id="refresh-note" class="refresh-note"></div>
+  <div id="view"></div>
+  <div id="note" class="note"></div>
   <footer id="footer"></footer>
 </div>
+<div id="tip"></div>
 
 <script>
-const WORKER_URL = "https://client-site-monitor-worker.john-7d8.workers.dev/summary";
+const API = "https://client-site-monitor-worker.john-7d8.workers.dev";
 const REFRESH_MS = 60 * 1000;
+const CHECK_EVERY_MIN = 5;      // how often monitor.py runs
 const STALE_AFTER_MIN = 60;     // no check for this long = "Stale"
 const SLOW_STREAK_SHOW = 3;     // matches SLOW_STREAK_ALERT in monitor.py
-const UP = "#22c55e", DOWN = "#ef4444";
+const INCIDENT_LOG_DAYS = 35;   // matches HISTORY_RETENTION_DAYS in monitor.py
+const UNKNOWN_DETAIL = "UptimeRobot monitor paused -- status unknown";
 
-let data = null, range = "24h", lastGoodLoad = null;
+let data = null, lastGoodLoad = null;
+const pref = (k, d) => localStorage.getItem("csm." + k) || d;
+const setPref = (k, v) => localStorage.setItem("csm." + k, v);
+let range = pref("range", "24h"), filter = pref("filter", "all"), sortBy = pref("sort", "status"), query = "";
+let pageBar = "24h", pageChart = "24h";
 const openSites = new Set();
+const siteCache = new Map();    // name -> {at, body}
 
-// ---------- theme / tabs / range ----------
-function applyTheme(t) {
-  document.documentElement.setAttribute("data-theme", t);
-  document.getElementById("theme-toggle").textContent = t === "dark" ? "Light mode" : "Dark mode";
-  localStorage.setItem("dashboardTheme", t);
-}
-applyTheme(localStorage.getItem("dashboardTheme") ||
-  (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
-document.getElementById("theme-toggle").onclick = () =>
-  applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
-
-document.querySelectorAll(".tab-btn").forEach(b => b.onclick = () => {
-  document.querySelectorAll(".tab-btn").forEach(x => x.classList.toggle("active", x === b));
-  document.getElementById("view-monitors").style.display = b.dataset.tab === "monitors" ? "" : "none";
-  document.getElementById("view-incidents").style.display = b.dataset.tab === "incidents" ? "" : "none";
-  document.getElementById("range-seg").style.visibility = b.dataset.tab === "monitors" ? "" : "hidden";
-});
-document.querySelectorAll(".seg-btn").forEach(b => b.onclick = () => {
-  range = b.dataset.range;
-  document.querySelectorAll(".seg-btn").forEach(x => x.classList.toggle("active", x === b));
-  if (data) renderMonitors();
-});
-
-// ---------- helpers ----------
+// ---------- small helpers ----------
+const $ = id => document.getElementById(id);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const safeUrl = u => /^https?:\/\//i.test(u || "") ? esc(u) : "#";
+const hostOf = u => { try { return new URL(u).host; } catch { return ""; } };
 const parseTs = s => { if (!s) return null; const d = new Date(String(s).replace(" UTC", "Z").replace(" ", "T")); return isNaN(d) ? null : d; };
-const ukFmt = (d, opts) => d ? d.toLocaleString("en-GB", { timeZone: "Europe/London", ...opts }) : "—";
-const fmtDateTime = d => ukFmt(d, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
-const fmtMs = ms => ms == null ? "—" : ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 0 : 1) + "s" : Math.round(ms) + "ms";
-function timeAgo(d) {
+const uk = (d, o) => d ? new Date(d).toLocaleString("en-GB", { timeZone: "Europe/London", ...o }) : "—";
+const fmtDT = d => uk(d, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const fmtDay = d => uk(d, { weekday: "short", day: "numeric", month: "short" });
+const fmtTime = d => uk(d, { hour: "2-digit", minute: "2-digit" });
+const fmtMs = ms => ms == null || isNaN(ms) ? "—" : ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 0 : 1) + "s" : Math.round(ms) + "ms";
+const pct = v => v == null ? "—" : (v >= 99.995 ? "100" : v >= 99 ? v.toFixed(2) : v.toFixed(1)) + "%";
+const siteHref = n => "#/site/" + encodeURIComponent(n);
+const dayKey = ms => new Date(ms).toISOString().slice(0, 10);
+const daysAgoKey = n => dayKey(Date.now() - n * 86400000);
+function ago(d) {
   if (!d) return "never";
   const m = Math.floor((Date.now() - d) / 60000);
   if (m < 1) return "just now"; if (m < 60) return m + " min ago";
   const h = Math.floor(m / 60); if (h < 24) return h + " hr" + (h === 1 ? "" : "s") + " ago";
   const dd = Math.floor(h / 24); return dd + " day" + (dd === 1 ? "" : "s") + " ago";
 }
-function fmtDuration(ms) {
+const agoSpan = d => d ? `<span class="ago" data-t="${+d}" title="${esc(fmtDT(d))} UK time">${ago(d)}</span>` : "never";
+function dur(ms) {
   const m = Math.max(0, Math.round(ms / 60000));
   if (m < 60) return m + "m";
   const h = Math.floor(m / 60); if (h < 24) return h + "h " + (m % 60) + "m";
   return Math.floor(h / 24) + "d " + (h % 24) + "h";
 }
-function lerp(a, b, t) {
-  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
-  const A = p(a), B = p(b); t = Math.max(0, Math.min(1, t));
-  return `rgb(${A.map((c, i) => Math.round(c + (B[i] - c) * t)).join(",")})`;
+
+// ---------- rollups: rows are [key, checks, down, maint, avgMs, minMs, maxMs] ----------
+function merge(rows) {
+  const m = { checks: 0, down: 0, maint: 0, sum: 0, n: 0, min: null, max: null };
+  rows.forEach(r => {
+    if (!r) return;
+    m.checks += r[1]; m.down += r[2]; m.maint += r[3];
+    const live = r[1] - r[3];
+    if (r[4] != null && live > 0) { m.sum += r[4] * live; m.n += live; }
+    if (r[5] != null) m.min = m.min == null ? r[5] : Math.min(m.min, r[5]);
+    if (r[6] != null) m.max = m.max == null ? r[6] : Math.max(m.max, r[6]);
+  });
+  const counted = m.checks - m.maint;
+  return { ...m, counted, avg: m.n ? m.sum / m.n : null,
+           uptime: counted > 0 ? (counted - m.down) / counted * 100 : null,
+           downMin: m.down * CHECK_EVERY_MIN };
 }
-// Uptime % over rollup rows [key, checks, down, maint, avgMs]; maintenance doesn't count.
-function uptime(rows) {
-  let counted = 0, down = 0;
-  rows.forEach(r => { counted += r[1] - r[3]; down += r[2]; });
-  return counted > 0 ? (counted - down) / counted * 100 : null;
+const rowMap = rows => new Map((rows || []).map(r => [r[0], r]));
+
+// Builds the windows for a bar: 24 hourly, 28 six-hour blocks, or N daily.
+function windows(site, rng, dailyRows) {
+  const now = Date.now(), out = [];
+  if (rng === "24h") {
+    const bm = rowMap(data.buckets[site]), slot = data.slotSeconds;
+    const hour = Math.floor(now / 3600000) * 3600;
+    for (let i = 23; i >= 0; i--) {
+      const s = hour - i * 3600, rows = [];
+      for (let t = s; t < s + 3600; t += slot) rows.push(bm.get(t));
+      out.push({ from: s * 1000, to: (s + 3600) * 1000, m: merge(rows),
+                 label: `${fmtDay(s * 1000)}, ${fmtTime(s * 1000)}–${fmtTime((s + 3600) * 1000)}` });
+    }
+  } else if (rng === "7d") {
+    const blk = data.weekBlockSeconds, wm = rowMap(data.week[site]);
+    const cur = Math.floor(now / 1000 / blk) * blk;
+    for (let i = 27; i >= 0; i--) {
+      const s = cur - i * blk;
+      out.push({ from: s * 1000, to: (s + blk) * 1000, m: merge([wm.get(s)]),
+                 label: `${fmtDay(s * 1000)}, ${fmtTime(s * 1000)}–${fmtTime((s + blk) * 1000)}` });
+    }
+  } else {
+    const days = rng === "30d" ? 30 : 90, dm = rowMap(dailyRows || data.daily[site]);
+    for (let i = days - 1; i >= 0; i--) {
+      const k = daysAgoKey(i), from = Date.parse(k + "T00:00:00Z");
+      out.push({ from, to: from + 86400000, m: merge([dm.get(k)]),
+                 label: uk(from, { weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) });
+    }
+  }
+  return out;
 }
-function avgMs(rows) {
-  let sum = 0, n = 0;
-  rows.forEach(r => { if (r[4] != null) { sum += r[4] * (r[1] - r[3]); n += r[1] - r[3]; } });
-  return n ? sum / n : null;
+
+function segClass(m) {
+  if (!m.checks) return "";
+  if (m.maint === m.checks) return "maint";
+  if (!m.down) return "up";
+  const f = m.down / (m.counted || 1);
+  return f < 0.05 ? "minor" : f < 0.5 ? "partial" : "major";
 }
-const pct = v => v == null ? "—" : (v >= 99.995 ? "100" : v.toFixed(2)) + "%";
-const daysAgoKey = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+const SEG_TEXT = { up: "No downtime", minor: "Brief downtime", partial: "Partial outage", major: "Major outage", maint: "Maintenance", "": "No data" };
+const SEG_COLOR = { up: "var(--up)", minor: "var(--minor)", partial: "var(--partial)", major: "var(--down)", maint: "var(--maint)", "": "var(--empty)" };
+
+function tipFor(w, cls, site) {
+  const m = w.m;
+  let h = `<div class="tt">${esc(w.label)}</div><div><span class="sw" style="background:${SEG_COLOR[cls]}"></span>${SEG_TEXT[cls]}</div>`;
+  if (m.checks) {
+    h += `<div class="row2"><span class="muted">Uptime</span><b>${pct(m.uptime)}</b></div>`;
+    if (m.down) h += `<div class="row2"><span class="muted">Down</span><b>≈ ${dur(m.downMin * 60000)}</b></div>`;
+    if (m.avg != null) h += `<div class="row2"><span class="muted">Avg response</span><b>${fmtMs(m.avg)}</b></div>`;
+    if (m.min != null && m.max != null) h += `<div class="row2"><span class="muted">Min / max</span><b>${fmtMs(m.min)} / ${fmtMs(m.max)}</b></div>`;
+    h += `<div class="row2"><span class="muted">Checks</span><b>${m.checks}</b></div>`;
+  }
+  const inc = incidents().filter(i => i.name === site && i.start < w.to && (i.end || Date.now()) > w.from);
+  inc.slice(0, 3).forEach(i => { h += `<div class="small" style="margin-top:4px;color:var(--down-text)">${fmtTime(i.start)} · ${dur((i.end || Date.now()) - i.start)} · ${esc(i.detail || "down")}</div>`; });
+  return h;
+}
+
+function bar(site, rng, opts = {}) {
+  let ws = windows(site, rng, opts.daily);
+  // Narrow screens: 90 daily pills get too thin, show the newest 30/60 like Statuspage does.
+  if (rng === "90d" && !opts.full) { const w = window.innerWidth; if (w < 600) ws = ws.slice(-30); else if (w < 1000) ws = ws.slice(-60); }
+  const cnt = ws.reduce((a, w) => a + w.m.counted, 0), dn = ws.reduce((a, w) => a + w.m.down, 0);
+  const total = cnt > 0 ? (cnt - dn) / cnt * 100 : null;
+  const segs = ws.map(w => { const c = segClass(w.m); return `<i class="${c}" data-tip="${esc(tipFor(w, c, site))}"></i>`; }).join("");
+  const span = { "24h": "24 hours ago", "7d": "7 days ago", "30d": "30 days ago" }[rng] || `${ws.length} days ago`;
+  return `<div class="bar${opts.lg ? " lg" : ""}${ws.length > 40 ? " dense" : ""}" aria-label="${esc(site)}: ${pct(total)} uptime over ${span.replace(" ago", "")}">${segs}</div>
+    <div class="bar-foot"><span>${span}</span><span class="line"></span><b>${pct(total)}</b><span class="line"></span><span>${rng === "24h" ? "now" : "today"}</span></div>`;
+}
+
+// ---------- incidents ----------
+let incCache = null, incFor = null;
+function incidents() {
+  if (incFor === data) return incCache;
+  incFor = data;
+  incCache = (data.incidents || []).map(r => ({
+    name: r["Name"], start: parseTs(r["Start (UTC)"]), end: parseTs(r["End (UTC)"]), detail: r["Detail"],
+  })).filter(i => i.name && i.start).sort((a, b) => b.start - a.start);
+  return incCache;
+}
+function incStats(site, fromMs) {
+  const list = incidents().filter(i => i.name === site && (i.end || Date.now()) > fromMs);
+  const lens = list.map(i => (i.end || Date.now()) - Math.max(i.start, fromMs));
+  return { n: list.length, longest: lens.length ? Math.max(...lens) : 0, total: lens.reduce((a, b) => a + b, 0),
+           mttr: lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0 };
+}
 
 // ---------- site state ----------
 function siteState(r) {
@@ -254,237 +367,534 @@ function siteState(r) {
   if (!checked || Date.now() - checked > STALE_AFTER_MIN * 60000) return "stale";
   if (status === "MAINTENANCE") return "maint";
   if (status === "DOWN") return "down";
+  if ((r["Detail"] || "") === UNKNOWN_DETAIL) return "unknown";
   if (/SiteGround bot block/.test(r["Detail"] || "")) return "blocked";
   if (+r["Slow Streak"] >= SLOW_STREAK_SHOW) return "slow";
   return "up";
 }
-const LABEL = { up: "Up", down: "Down", slow: "Slow", blocked: "Blocked", maint: "Maintenance", paused: "Paused", stale: "Stale" };
-const ICON = { up: "&#10003;", down: "!", slow: "~", blocked: "&#9679;", maint: "&#9881;", paused: "&#10073;&#10073;", stale: "&#8211;" };
-const ORDER = { down: 0, slow: 1, blocked: 2, maint: 3, up: 4, stale: 5, paused: 6 };
+const LABEL = { up: "Up", down: "Down", slow: "Slow", blocked: "Blocked", unknown: "Unknown", maint: "Maintenance", paused: "Paused", stale: "Stale" };
+const ORDER = { down: 0, slow: 1, blocked: 2, unknown: 3, maint: 4, up: 5, stale: 6, paused: 7 };
+const FILTERS = [["all", "All", () => true], ["up", "Up", s => s === "up"], ["down", "Down", s => s === "down"],
+  ["issues", "Issues", s => ["slow", "blocked", "unknown"].includes(s)], ["maint", "Maintenance", s => s === "maint"],
+  ["off", "Paused", s => ["paused", "stale"].includes(s)]];
 
-// ---------- history bar ----------
-function bucketColor(checks, down, maint) {
-  if (!checks) return null;
-  if (maint === checks) return "#6366f1";
-  const f = down / (checks - maint || 1);
-  return f === 0 ? UP : lerp(UP, DOWN, 0.35 + f * 0.65);
-}
-function renderBar(site) {
-  let cells = [], labels;
-  if (range === "24h") {
-    const slot = data.slotSeconds, nowSlot = Math.floor(Date.now() / 1000 / slot) * slot;
-    const map = new Map((data.buckets[site] || []).map(r => [r[0], r]));
-    for (let i = 47; i >= 0; i--) {
-      const s = nowSlot - i * slot, r = map.get(s);
-      cells.push(r ? { c: bucketColor(r[1], r[2], r[3]),
-        t: `${ukFmt(new Date(s * 1000), { hour: "2-digit", minute: "2-digit" })}: ${r[1]} checks, ${r[2]} down${r[4] != null ? ", avg " + fmtMs(r[4]) : ""}` }
-        : { c: null, t: "no data" });
-    }
-    labels = ["24h ago", "12h", "now"];
-  } else {
-    const map = new Map((data.daily[site] || []).map(r => [r[0], r]));
-    for (let i = 89; i >= 0; i--) {
-      const k = daysAgoKey(i), r = map.get(k);
-      cells.push(r ? { c: bucketColor(r[1], r[2], r[3]),
-        t: `${k}: ${pct(uptime([r]))} up, ${r[2]} failed checks${r[4] != null ? ", avg " + fmtMs(r[4]) : ""}` }
-        : { c: null, t: `${k}: no data` });
-    }
-    labels = ["90 days ago", "45d", "today"];
+function stateDetail(r, state) {
+  const name = r["Name"];
+  if (state === "down") {
+    const on = incidents().find(i => i.name === name && !i.end);
+    return esc(r["Detail"] || "") + (on ? ` · for ${dur(Date.now() - on.start)}` : "");
   }
-  const ticks = cells.map(x => `<span class="tick"${x.c ? ` style="background:${x.c}"` : ""} title="${esc(x.t)}"></span>`).join("");
-  return `<div class="bar" style="grid-template-columns:repeat(${cells.length},1fr)">${ticks}</div>
-    <div class="bar-labels">${labels.map(l => `<span>${l}</span>`).join("")}</div>`;
+  if (state === "slow") return `Responding slowly (${fmtMs(+r["Response (ms)"])})`;
+  if (state === "blocked") return esc(r["Detail"] || "");
+  if (state === "unknown") return "UptimeRobot monitor is paused, so this site isn't being checked";
+  if (state === "paused") return "Switched off in the Monitors tab";
+  if (state === "stale") return "No recent checks";
+  if (state === "maint") return "In a maintenance window, alerts are off";
+  return "";
+}
+// How long the site has been in its current state, from the incident log.
+function sinceText(name, state) {
+  const inc = incidents().filter(i => i.name === name);
+  if (state === "down") { const on = inc.find(i => !i.end); return on ? `Down for ${dur(Date.now() - on.start)}` : "Down"; }
+  if (state !== "up" && state !== "slow" && state !== "blocked") return LABEL[state];
+  const last = inc.find(i => i.end);
+  return last ? `Up for ${dur(Date.now() - last.end)}` : `Up for ${INCIDENT_LOG_DAYS}d+`;
 }
 
-// ---------- response-time chart (inline SVG) ----------
-function lineChart(points, xLabels) {
-  // points: [{x: 0..1, y: ms|null}]
-  const vals = points.filter(p => p.y != null).map(p => p.y);
-  if (vals.length < 2) return `<div class="site-incidents">Not enough response-time data yet.</div>`;
-  const W = 400, H = 110, pad = { l: 34, r: 6, t: 8, b: 16 };
-  const max = Math.max(...vals) * 1.15 || 1;
-  const X = x => pad.l + x * (W - pad.l - pad.r), Y = y => pad.t + (1 - y / max) * (H - pad.t - pad.b);
-  let d = "", started = false;
-  points.forEach(p => { if (p.y == null) { started = false; return; } d += (started ? "L" : "M") + X(p.x).toFixed(1) + "," + Y(p.y).toFixed(1); started = true; });
-  const area = points.filter(p => p.y != null);
-  const fill = `M${X(area[0].x)},${Y(0)}` + area.map(p => `L${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join("") + `L${X(area[area.length - 1].x)},${Y(0)}Z`;
-  const grid = [0, 0.5, 1].map(f => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(max * f)}" y2="${Y(max * f)}" stroke="var(--border)" />
-      <text class="axis" x="${pad.l - 4}" y="${Y(max * f) + 3}" text-anchor="end">${fmtMs(max * f)}</text>`).join("");
-  const xl = xLabels.map((l, i) => `<text class="axis" x="${X(i / (xLabels.length - 1))}" y="${H - 3}" text-anchor="${i === 0 ? "start" : i === xLabels.length - 1 ? "end" : "middle"}">${l}</text>`).join("");
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}<path d="${fill}" fill="var(--chart-fill)"/><path d="${d}" fill="none" stroke="var(--chart-line)" stroke-width="1.5"/>${xl}</svg>`;
-}
-function renderDetail(r) {
-  const site = r["Name"];
-  const slot = data.slotSeconds, nowSlot = Math.floor(Date.now() / 1000 / slot) * slot;
-  const bmap = new Map((data.buckets[site] || []).map(x => [x[0], x]));
-  const p24 = []; for (let i = 47; i >= 0; i--) { const x = bmap.get(nowSlot - i * slot); p24.push({ x: (47 - i) / 47, y: x ? x[4] : null }); }
-  const dmap = new Map((data.daily[site] || []).map(x => [x[0], x]));
-  const p90 = []; for (let i = 89; i >= 0; i--) { const x = dmap.get(daysAgoKey(i)); p90.push({ x: (89 - i) / 89, y: x ? x[4] : null }); }
-  const inc = incidents().filter(i => i.name === site).slice(0, 5);
-  const incHtml = inc.length
-    ? inc.map(i => `<div>${i.end ? "&#10003;" : "<b style='color:var(--down-text)'>Ongoing</b>"} ${fmtDateTime(i.start)} &middot; ${fmtDuration((i.end || Date.now()) - i.start)} &middot; ${esc(i.detail || "")}</div>`).join("")
-    : "<div>No incidents in the last 35 days.</div>";
-  return `<div class="charts">
-      <div class="chart"><div class="chart-title">Response time &middot; 24 hours</div>${lineChart(p24, ["24h ago", "12h", "now"])}</div>
-      <div class="chart"><div class="chart-title">Response time &middot; 90 days (daily avg)</div>${lineChart(p90, ["90d ago", "45d", "today"])}</div>
-    </div>
-    <div class="chart-title">Recent incidents</div><div class="site-incidents">${incHtml}</div>`;
+function favicon(r) {
+  const host = hostOf(r["URL"]), letter = esc((r["Name"] || "?").trim().charAt(0).toUpperCase());
+  return `<span class="fav">${letter}${host ? `<img src="https://${esc(host)}/favicon.ico" alt="" loading="lazy" onerror="this.remove()">` : ""}</span>`;
 }
 
-// ---------- incidents ----------
-function incidents() {
-  return (data.incidents || []).map(r => ({
-    name: r["Name"], start: parseTs(r["Start (UTC)"]), end: parseTs(r["End (UTC)"]), detail: r["Detail"],
-  })).filter(i => i.name && i.start).sort((a, b) => b.start - a.start);
+// ---------- chart (hand-built SVG: smooth line, min/max band, avg line, crosshair) ----------
+// series: [{t, y, lo, hi, fail, maint}] with t in ms; y null = gap.
+function smoothPath(p) {
+  const n = p.length;
+  if (n === 1) return `M${p[0][0]},${p[0][1]}`;
+  const m = [], t = [];
+  for (let i = 0; i < n - 1; i++) m.push((p[i + 1][1] - p[i][1]) / ((p[i + 1][0] - p[i][0]) || 1));
+  t[0] = m[0]; t[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (m[i] === 0) { t[i] = t[i + 1] = 0; continue; }
+    const a = t[i] / m[i], b = t[i + 1] / m[i], s = a * a + b * b;
+    if (s > 9) { const k = 3 / Math.sqrt(s); t[i] = k * a * m[i]; t[i + 1] = k * b * m[i]; }
+  }
+  let d = `M${p[0][0].toFixed(1)},${p[0][1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = (p[i + 1][0] - p[i][0]) / 3;
+    d += `C${(p[i][0] + h).toFixed(1)},${(p[i][1] + t[i] * h).toFixed(1)} ${(p[i + 1][0] - h).toFixed(1)},${(p[i + 1][1] - t[i + 1] * h).toFixed(1)} ${p[i + 1][0].toFixed(1)},${p[i + 1][1].toFixed(1)}`;
+  }
+  return d;
 }
-
-// ---------- render: monitors ----------
-function renderMonitors() {
-  const sites = data.status.map(r => ({ r, state: siteState(r) }));
-  const live = sites.filter(s => !["paused", "stale"].includes(s.state));
-  const count = st => sites.filter(s => s.state === st).length;
-
-  // Summary cards (paused/stale sites left out)
-  const rows24 = [], rows30 = [];
-  const cut24 = Math.floor(Date.now() / 1000) - 86400, cut30 = daysAgoKey(30);
-  live.forEach(({ r }) => {
-    (data.buckets[r["Name"]] || []).forEach(x => { if (x[0] >= cut24) rows24.push(x); });
-    (data.daily[r["Name"]] || []).forEach(x => { if (x[0] >= cut30) rows30.push(x); });
+const charts = new Map();   // element id -> {series, from, to, height, maint}
+let chartSeq = 0;
+function chartSlot(spec) {
+  const id = "ch" + (++chartSeq);
+  charts.set(id, spec);
+  return `<div class="chart" id="${id}"></div>`;
+}
+function drawCharts() {
+  for (const [id, spec] of charts) {
+    const el = $(id);
+    if (!el) { charts.delete(id); continue; }
+    drawChart(el, spec);
+  }
+}
+function drawChart(el, { series, from, to, height = 160, maint = [] }) {
+  const vals = series.filter(p => p.y != null);
+  if (vals.length < 2) { el.innerHTML = `<div class="chart-empty">Not enough response-time data for this range yet. Response times have been recorded since 3 Dec 2026, so longer ranges fill in over the coming days.</div>`; return; }
+  const W = Math.max(260, el.clientWidth), H = height, pad = { l: 42, r: 8, t: 10, b: 20 };
+  const top = Math.max(...vals.map(p => p.hi ?? p.y)) * 1.12 || 1;
+  const X = t => pad.l + (t - from) / (to - from) * (W - pad.l - pad.r);
+  const Y = y => pad.t + (1 - Math.min(y, top) / top) * (H - pad.t - pad.b);
+  const base = Y(0);
+  // split into runs at gaps so the line doesn't bridge missing data
+  const runs = []; let cur = [];
+  series.forEach(p => { if (p.y == null) { if (cur.length) runs.push(cur); cur = []; } else cur.push(p); });
+  if (cur.length) runs.push(cur);
+  let line = "", area = "", band = "";
+  runs.forEach(run => {
+    const pts = run.map(p => [X(p.t), Y(p.y)]);
+    const d = smoothPath(pts);
+    line += d;
+    area += d + `L${pts[pts.length - 1][0].toFixed(1)},${base}L${pts[0][0].toFixed(1)},${base}Z`;
+    if (run.length > 1 && run.every(p => p.lo != null && p.hi != null)) {
+      band += `M${run.map(p => `${X(p.t).toFixed(1)},${Y(p.hi).toFixed(1)}`).join("L")}L${run.slice().reverse().map(p => `${X(p.t).toFixed(1)},${Y(p.lo).toFixed(1)}`).join("L")}Z`;
+    }
   });
-  const allInc = incidents(), inc24 = allInc.filter(i => i.start >= Date.now() - 86400000);
-  const downNow = count("down") > 0;
+  const avg = vals.reduce((a, p) => a + p.y, 0) / vals.length;
+  const grid = [0, 0.5, 1].map(f => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(top * f)}" y2="${Y(top * f)}" stroke="var(--border)"/>
+    <text class="axis" x="${pad.l - 6}" y="${Y(top * f) + 3}" text-anchor="end">${fmtMs(top * f)}</text>`).join("");
+  const spanMs = to - from, ticks = 5;
+  const xl = Array.from({ length: ticks }, (_, i) => {
+    const t = from + spanMs * i / (ticks - 1);
+    const lab = spanMs <= 36 * 3600000 ? fmtTime(t) : uk(t, { day: "numeric", month: "short" });
+    return `<text class="axis" x="${X(t)}" y="${H - 4}" text-anchor="${i === 0 ? "start" : i === ticks - 1 ? "end" : "middle"}">${lab}</text>`;
+  }).join("");
+  const mband = maint.filter(w => w.e > from && w.s < to).map(w =>
+    `<rect x="${X(Math.max(w.s, from))}" y="${pad.t}" width="${Math.max(2, X(Math.min(w.e, to)) - X(Math.max(w.s, from)))}" height="${base - pad.t}" fill="var(--maint)" opacity=".10"/>`).join("");
+  const fails = series.filter(p => p.fail).map(p => `<rect x="${X(p.t) - 1.5}" y="${base - 6}" width="3" height="6" rx="1" fill="var(--down)"/>`).join("");
+  const gid = el.id + "g";
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+    <defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+    ${grid}${mband}
+    ${band ? `<path d="${band}" fill="var(--accent)" opacity=".08"/>` : ""}
+    <path d="${area}" fill="url(#${gid})"/>
+    <path d="${line}" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(avg)}" y2="${Y(avg)}" stroke="var(--muted)" stroke-dasharray="4 4" opacity=".6"/>
+    <text class="axis" x="${W - pad.r}" y="${Y(avg) - 4}" text-anchor="end">avg ${fmtMs(avg)}</text>
+    ${fails}${xl}
+    <g class="xh" style="display:none"><line y1="${pad.t}" y2="${base}" stroke="var(--muted)" stroke-width="1"/><circle r="4" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/></g>
+    <rect x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}" fill="transparent" class="hit"/>
+  </svg><div class="readout"></div>`;
+  const svg = el.querySelector("svg"), xh = svg.querySelector(".xh"), ro = el.querySelector(".readout");
+  const step = spanMs / series.length;
+  svg.querySelector(".hit").addEventListener("mousemove", ev => {
+    const bx = svg.getBoundingClientRect(), mx = ev.clientX - bx.left;
+    const t = from + (mx - pad.l) / (W - pad.l - pad.r) * spanMs;
+    let best = null;
+    series.forEach(p => { if (p.y != null || p.fail) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p; });
+    if (!best) return;
+    const x = X(best.t);
+    xh.style.display = ""; xh.querySelector("line").setAttribute("x1", x); xh.querySelector("line").setAttribute("x2", x);
+    const c = xh.querySelector("circle"); c.setAttribute("cx", x); c.setAttribute("cy", best.y != null ? Y(best.y) : base);
+    const when = step > 20 * 3600000 ? uk(best.t, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : fmtDT(best.t);
+    ro.innerHTML = `<b>${best.y != null ? fmtMs(best.y) : "no response"}</b> · ${esc(when)}` +
+      (best.lo != null && best.hi != null && best.lo !== best.hi ? ` <span class="muted">(${fmtMs(best.lo)}–${fmtMs(best.hi)})</span>` : "") +
+      (best.fail ? ` <span style="color:var(--down-text)">· failed</span>` : "");
+    ro.style.display = "block";
+    ro.style.left = Math.min(Math.max(0, x - ro.offsetWidth / 2), W - ro.offsetWidth) + "px";
+    ro.style.top = "-26px";
+  });
+  svg.querySelector(".hit").addEventListener("mouseleave", () => { xh.style.display = "none"; ro.style.display = "none"; });
+}
+
+// Rollup rows -> chart series (for 24h buckets / daily rows).
+function seriesFromRows(rows, from, to, size) {
+  const map = rowMap(rows), out = [];
+  for (let t = from; t < to; t += size) {
+    const key = size >= 86400000 ? dayKey(t) : t / 1000;
+    const r = map.get(key);
+    out.push(r ? { t: t + size / 2, y: r[4], lo: r[5], hi: r[6], fail: r[2] > 0 } : { t: t + size / 2, y: null });
+  }
+  return out;
+}
+// Raw checks [ts, status, ms, detail] -> binned series.
+function seriesFromChecks(checks, from, to, size) {
+  const bins = new Map();
+  checks.forEach(c => {
+    const t = c[0] * 1000; if (t < from || t >= to) return;
+    const k = Math.floor((t - from) / size);
+    const b = bins.get(k) || { ms: [], fail: false };
+    if (c[1] === "DOWN") b.fail = true; else if (c[2] != null && c[1] === "UP") b.ms.push(c[2]);
+    bins.set(k, b);
+  });
+  const out = [];
+  for (let k = 0; k * size + from < to; k++) {
+    const b = bins.get(k), t = from + k * size + size / 2;
+    if (!b || !b.ms.length) { out.push({ t, y: null, fail: b ? b.fail : false }); continue; }
+    const avg = b.ms.reduce((a, v) => a + v, 0) / b.ms.length;
+    out.push(size > 5 * 60000 ? { t, y: avg, lo: Math.min(...b.ms), hi: Math.max(...b.ms), fail: b.fail } : { t, y: avg, fail: b.fail });
+  }
+  return out;
+}
+function maintWindows(site) {
+  return (data.maintenance || []).filter(m => m.site === "ALL" || m.site === site).map(m => ({ s: Date.parse(m.start), e: Date.parse(m.end), note: m.note, site: m.site }));
+}
+
+// ---------- tooltip ----------
+const tip = $("tip");
+document.addEventListener("mouseover", e => {
+  const el = e.target.closest("[data-tip]");
+  if (!el) { tip.style.display = "none"; return; }
+  tip.innerHTML = el.dataset.tip; tip.style.display = "block";
+});
+document.addEventListener("mousemove", e => {
+  if (tip.style.display !== "block") return;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = e.clientX + 14, y = e.clientY + 16;
+  if (x + w > innerWidth - 8) x = e.clientX - w - 14;
+  if (y + h > innerHeight - 8) y = e.clientY - h - 12;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+});
+
+// ---------- views ----------
+function viewList() {
+  const sites = data.status.map(r => ({ r, state: siteState(r), name: r["Name"] }));
+  const live = sites.filter(s => !["paused", "stale"].includes(s.state));
+  const cut24 = Math.floor(Date.now() / 1000) - 86400, cut30 = daysAgoKey(30);
+  const all24 = merge(live.flatMap(s => (data.buckets[s.name] || []).filter(x => x[0] >= cut24)));
+  const all30 = merge(live.flatMap(s => (data.daily[s.name] || []).filter(x => x[0] >= cut30)));
+  const allInc = incidents(), inc24 = allInc.filter(i => (i.end || Date.now()) >= Date.now() - 86400000);
+  const nDown = sites.filter(s => s.state === "down").length;
   const lastResolved = allInc.filter(i => i.end).sort((a, b) => b.end - a.end)[0];
-  const u24 = uptime(rows24), u30 = uptime(rows30);
-  document.getElementById("summary").innerHTML = `
-    <div class="summary-card ${u24 != null && u24 < 100 ? "bad" : "good"}"><div class="num">${pct(u24)}</div><div class="label">Uptime (24h, all sites)</div></div>
-    <div class="summary-card ${u30 != null && u30 < 99.9 ? "bad" : "good"}"><div class="num">${pct(u30)}</div><div class="label">Uptime (30 days)</div></div>
-    <div class="summary-card ${inc24.length ? "bad" : "good"}"><div class="num">${inc24.length}</div><div class="label">Incidents (24h)</div></div>
-    <div class="summary-card ${downNow ? "bad" : "good"}"><div class="num">${downNow ? count("down") + " down" : lastResolved ? fmtDuration(Date.now() - lastResolved.end) : "No incidents"}</div>
-      <div class="label">${downNow ? "Right now" : "Since last incident"}</div></div>`;
 
-  // Maintenance windows
-  const mw = (data.maintenance || []).map(m => ({ ...m, s: new Date(m.start), e: new Date(m.end) })).sort((a, b) => a.s - b.s);
-  document.getElementById("maint-panel").innerHTML = mw.length ? `<div class="panel maint"><div class="panel-title">Maintenance windows</div>${
-    mw.map(m => `<div class="panel-item"><div><span class="name">${esc(m.site === "ALL" ? "All sites" : m.site)}</span>
-      <span class="detail">${fmtDateTime(m.s)} &rarr; ${fmtDateTime(m.e)}${m.note ? " &middot; " + esc(m.note) : ""}</span></div>
-      <span class="pill maint">${m.s <= Date.now() ? "Now" : "Planned"}</span></div>`).join("")}</div>` : "";
+  let html = `<div class="cards">
+    <div class="card ${all24.uptime != null && all24.uptime < 100 ? "bad" : "good"}"><div class="num">${pct(all24.uptime)}</div><div class="label">Uptime, last 24h (all sites)</div></div>
+    <div class="card ${all30.uptime != null && all30.uptime < 99.9 ? "bad" : "good"}"><div class="num">${pct(all30.uptime)}</div><div class="label">Uptime, last 30 days</div></div>
+    <div class="card ${inc24.length ? "bad" : "good"}"><div class="num">${inc24.length}</div><div class="label">Incidents, last 24h</div></div>
+    <div class="card ${nDown ? "bad" : "good"}"><div class="num">${nDown ? nDown + " down" : lastResolved ? dur(Date.now() - lastResolved.end) : "None"}</div>
+      <div class="label">${nDown ? "Right now" : "Since the last incident"}</div></div></div>`;
 
-  // Expiring soon
+  const mw = (data.maintenance || []).map(m => ({ ...m, s: Date.parse(m.start), e: Date.parse(m.end) })).filter(m => m.e > Date.now()).sort((a, b) => a.s - b.s);
+  if (mw.length) html += `<div class="panel maint"><div class="panel-title">Maintenance windows</div>${mw.map(m => `<div class="pitem"><div>
+      <b>${esc(m.site === "ALL" ? "All sites" : m.site)}</b> <span class="muted small">${fmtDT(m.s)} → ${fmtDT(m.e)}${m.note ? " · " + esc(m.note) : ""}</span></div>
+      <span class="pill maint">${m.s <= Date.now() ? "Now" : "Planned"}</span></div>`).join("")}</div>`;
+
   const exp = [];
   live.forEach(({ r }) => [["SSL", "SSL Days Left", "SSL Expiry Date"], ["Domain", "Domain Days Left", "Domain Expiry Date"]].forEach(([l, dk, dd]) => {
     const d = parseInt(r[dk]); if (!isNaN(d) && d <= 30) exp.push({ name: r["Name"], l, d, date: r[dd] });
   }));
   exp.sort((a, b) => a.d - b.d);
-  document.getElementById("expiring-panel").innerHTML = exp.length ? `<div class="panel critical"><div class="panel-title">Expiring soon</div>${
-    exp.map(i => `<div class="panel-item"><div><span class="name">${esc(i.name)}</span> <span class="detail">${i.l} &middot; ${esc(i.date)}</span></div>
-      <span class="pill ${i.d <= 7 ? "critical" : "warn"}">${i.d}d</span></div>`).join("")}</div>` : "";
+  if (exp.length) html += `<div class="panel crit"><div class="panel-title">Expiring within 30 days</div>${exp.map(i => `<div class="pitem"><div>
+      <a class="name" href="${siteHref(i.name)}">${esc(i.name)}</a> <span class="muted small">${i.l} · ${esc(i.date)}</span></div>
+      <span class="pill ${i.d <= 7 ? "crit" : "warn"}">${i.d} days</span></div>`).join("")}</div>`;
 
-  // Count bar
-  const item = (cls, n, label, always) => (n || always) ? `<div class="count-item"><span class="dot ${cls}"></span><b>${n}</b> ${label}</div>` : "";
-  document.getElementById("countbar").innerHTML =
-    item("up", count("up"), "up", true) + item("down", count("down"), "down", true) + item("warn", count("slow"), "slow") +
-    item("warn", count("blocked"), "blocked") + item("maint", count("maint"), "in maintenance") +
-    item("grey", count("paused"), "paused") + item("grey", count("stale"), "stale") +
-    item("warn", exp.length, "expiring &le; 30d", true) + `<div class="count-item"><b>${live.length}</b> monitored</div>`;
+  const counts = Object.fromEntries(FILTERS.map(([k, , f]) => [k, sites.filter(s => f(s.state)).length]));
+  html += `<div class="toolbar">
+    <div class="chips">${FILTERS.filter(([k]) => k === "all" || counts[k]).map(([k, l]) =>
+      `<button class="chip${filter === k ? " on" : ""}" data-filter="${k}">${l} <span class="n">${counts[k]}</span></button>`).join("")}</div>
+    <span class="grow"></span>
+    <input class="search" id="search" placeholder="Search sites…  /" value="${esc(query)}" aria-label="Search sites">
+    <select class="sort" id="sort" aria-label="Sort by">
+      ${[["status", "Sort: status"], ["name", "Sort: name"], ["uptime", "Sort: uptime"], ["resp", "Sort: response"]].map(([v, l]) => `<option value="${v}"${sortBy === v ? " selected" : ""}>${l}</option>`).join("")}
+    </select>
+    <div class="seg" id="range">${["24h", "7d", "90d"].map(k => `<button data-range="${k}" class="${range === k ? "on" : ""}">${{ "24h": "24 hours", "7d": "7 days", "90d": "90 days" }[k]}</button>`).join("")}</div>
+  </div>`;
 
-  // Site rows
-  const sorted = [...sites].sort((a, b) => ORDER[a.state] - ORDER[b.state] || (a.r["Name"] || "").localeCompare(b.r["Name"] || ""));
-  document.getElementById("content").innerHTML = `<div class="list">${sorted.map(({ r, state }) => {
-    const name = r["Name"], daily = data.daily[name] || [];
-    const u = range === "24h" ? uptime((data.buckets[name] || []).filter(x => x[0] >= cut24)) : uptime(daily);
-    const avg = range === "24h" ? avgMs((data.buckets[name] || []).filter(x => x[0] >= cut24)) : avgMs(daily);
-    // Paused/stale rows' expiry figures are out of date -- don't show them.
+  const fn = FILTERS.find(f => f[0] === filter) || FILTERS[0];
+  const q = query.trim().toLowerCase();
+  const rangeRows = name => range === "24h" ? (data.buckets[name] || []).filter(x => x[0] >= cut24) : range === "7d" ? data.week[name] || [] : data.daily[name] || [];
+  let shown = sites.filter(s => fn[2](s.state) && (!q || s.name.toLowerCase().includes(q) || (s.r["URL"] || "").toLowerCase().includes(q)))
+    .map(s => ({ ...s, m: merge(rangeRows(s.name)) }));
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  shown.sort(sortBy === "name" ? byName
+    : sortBy === "uptime" ? (a, b) => (a.m.uptime ?? 101) - (b.m.uptime ?? 101) || byName(a, b)
+    : sortBy === "resp" ? (a, b) => (b.m.avg ?? -1) - (a.m.avg ?? -1) || byName(a, b)
+    : (a, b) => ORDER[a.state] - ORDER[b.state] || byName(a, b));
+
+  html += shown.length ? `<div class="list">${shown.map(({ r, state, name, m }) => {
     const frozen = state === "paused" || state === "stale";
     const ssl = frozen ? NaN : parseInt(r["SSL Days Left"]), dom = frozen ? NaN : parseInt(r["Domain Days Left"]);
-    const dayCls = d => d <= 7 ? "t-down" : d <= 30 ? "t-slow" : "";
-    let detail = "";
-    if (state === "down" || state === "blocked" || state === "slow") detail = esc(r["Detail"] || "");
-    if (state === "slow") detail = `Responding slowly (${fmtMs(+r["Response (ms)"])})`;
-    if (state === "paused") detail = "Switched off in the Monitors tab";
-    if (state === "stale") detail = "No recent checks";
-    if (state === "down") {
-      const ongoing = incidents().find(i => i.name === name && !i.end);
-      if (ongoing) detail += ` &middot; for ${fmtDuration(Date.now() - ongoing.start)}`;
-    }
+    const expPills = [["SSL", ssl], ["Domain", dom]].filter(([, d]) => !isNaN(d) && d <= 30)
+      .map(([l, d]) => `<span class="pill ${d <= 7 ? "crit" : "warn"}" title="${l} expires in ${d} days">${l} ${d}d</span>`).join("");
+    const detail = stateDetail(r, state);
     return `<div class="site${openSites.has(name) ? " open" : ""}" data-site="${esc(name)}">
       <div class="row">
-        <div class="row-left">
-          <div class="status-icon s-${state}">${ICON[state]}</div>
-          <div class="row-main">
-            <a class="row-name" href="${safeUrl(r["URL"])}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(name)}</a>
-            <div class="row-meta"><span class="tag">HTTP</span><span>checked ${timeAgo(parseTs(r["Last Checked (UTC)"]))}</span>
-              ${r["Response (ms)"] !== "" && r["Response (ms)"] != null ? `<span>&middot; ${fmtMs(+r["Response (ms)"])}</span>` : ""}</div>
+        <div class="who">
+          <span class="dot ${state}" title="${LABEL[state]}"></span>${favicon(r)}
+          <div class="name-block">
+            <a class="name" href="${siteHref(name)}" onclick="event.stopPropagation()">${esc(name)}</a>
+            <div class="meta"><span class="st t-${state}">${LABEL[state]}</span>${detail && state !== "up" ? ` · ${detail}` : ` · ${esc(hostOf(r["URL"]))}`}</div>
           </div>
         </div>
-        <div>${renderBar(name)}</div>
-        <div class="row-right">
-          <div class="status-label t-${state}">${LABEL[state]}</div>
-          ${detail ? `<div class="status-detail">${detail}</div>` : ""}
-          <div class="stat-boxes">
-            <div class="stat-box"><div class="stat-num">${pct(u)}</div><div class="stat-label">Uptime ${range}</div></div>
-            <div class="stat-box"><div class="stat-num">${fmtMs(avg)}</div><div class="stat-label">Avg resp.</div></div>
-            ${isNaN(ssl) ? "" : `<div class="stat-box"><div class="stat-num ${dayCls(ssl)}">${ssl}d</div><div class="stat-label">SSL</div></div>`}
-            ${isNaN(dom) ? "" : `<div class="stat-box"><div class="stat-num ${dayCls(dom)}">${dom}d</div><div class="stat-label">Domain</div></div>`}
-          </div>
+        <div>${bar(name, range)}</div>
+        <div class="rstats">
+          ${expPills ? `<span class="exp-mini">${expPills}</span>` : ""}
+          <div class="rstat"><b>${fmtMs(m.avg)}</b><span>avg resp.</span></div>
+          <div class="rstat"><b>${agoSpan(parseTs(r["Last Checked (UTC)"]))}</b><span>checked</span></div>
         </div>
       </div>
-      <div class="detail-pane">${openSites.has(name) ? renderDetail(r) : ""}</div>
+      <div class="preview">${openSites.has(name) ? preview(r, state) : ""}</div>
     </div>`;
-  }).join("")}</div>`;
-
-  document.querySelectorAll(".site").forEach(el => el.querySelector(".row").onclick = () => {
-    const name = el.dataset.site, r = data.status.find(x => x["Name"] === name);
-    if (openSites.has(name)) { openSites.delete(name); el.classList.remove("open"); }
-    else { openSites.add(name); el.querySelector(".detail-pane").innerHTML = renderDetail(r); el.classList.add("open"); }
-  });
+  }).join("")}</div>` : `<div class="list"><div class="state">No sites match.</div></div>`;
+  return html;
 }
 
-// ---------- render: incidents tab ----------
-function renderIncidents() {
-  const list = incidents();
-  const el = document.getElementById("incidents-content");
-  if (!list.length) { el.innerHTML = `<div class="state">No incidents in the last 35 days.</div>`; return; }
-  let html = "", lastDay = "";
+function preview(r, state) {
+  const name = r["Name"], now = Date.now();
+  const from = Math.floor(now / 1800000) * 1800000 - 47 * 1800000;
+  const series = seriesFromRows(data.buckets[name], from, from + 48 * 1800000, 1800000);
+  const inc = incidents().filter(i => i.name === name).slice(0, 4);
+  return `<div class="pv-grid">
+    <div><div class="h-sm">Response time · last 24 hours</div>${chartSlot({ series, from, to: from + 48 * 1800000, height: 120, maint: maintWindows(name) })}</div>
+    <div><div class="h-sm">Latest incidents</div>${inc.length ? inc.map(i => `<div class="small" style="padding:3px 0">
+        ${i.end ? "<span class='muted'>Resolved</span>" : "<b class='t-down'>Ongoing</b>"} · ${fmtDT(i.start)} · ${dur((i.end || now) - i.start)}${i.detail ? ` · <span class="muted">${esc(i.detail)}</span>` : ""}</div>`).join("")
+      : `<div class="small muted">No incidents in the last ${INCIDENT_LOG_DAYS} days.</div>`}
+      <div class="h-sm">Status</div><div class="small">${sinceText(name, state)} · ${esc(r["Detail"] || "")}</div>
+      <a class="open-link" href="${siteHref(name)}">Open full page →</a></div>
+  </div>`;
+}
+
+// ---------- site page ----------
+async function getSite(name, force) {
+  const c = siteCache.get(name);
+  if (c && !force && Date.now() - c.at < REFRESH_MS) return c.body;
+  const res = await fetch(`${API}/site?name=${encodeURIComponent(name)}`, { cache: "no-store" });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const body = await res.json();
+  siteCache.set(name, { at: Date.now(), body });
+  return body;
+}
+function percentile(arr, p) {
+  if (!arr.length) return null;
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))];
+}
+
+function viewSite(name, detail) {
+  const r = data.status.find(x => x["Name"] === name);
+  if (!r) return `<a class="back" href="#/">← All monitors</a><div class="list"><div class="state">No monitor called “${esc(name)}”.</div></div>`;
+  const state = siteState(r), now = Date.now(), url = r["URL"];
+  const daily = detail ? detail.daily : data.daily[name] || [];
+  const checks = detail ? detail.checks : [];
+  const sd = stateDetail(r, state);
+
+  let html = `<a class="back" href="#/">← All monitors</a>
+  <div class="card sec"><div class="hero">
+    <div class="hero-l"><span class="dot ${state}"></span>${favicon(r)}
+      <div><h2>${esc(name)}</h2><a class="url" href="${safeUrl(url)}" target="_blank" rel="noopener">${esc(url)} ↗</a>
+        <div class="hero-status"><span class="st t-${state}">${sinceText(name, state)}</span>${sd && state !== "up" ? ` <span class="muted small">· ${sd}</span>` : ""}</div></div></div>
+    <div class="statline" style="margin-top:0">
+      <div><b>${agoSpan(parseTs(r["Last Checked (UTC)"]))}</b>last check</div>
+      <div><b>every ${CHECK_EVERY_MIN} min</b>HTTP check</div>
+      <div><b>${r["Response (ms)"] !== "" && r["Response (ms)"] != null ? fmtMs(+r["Response (ms)"]) : "—"}</b>last response</div>
+      <div><b title="Checks run on GitHub Actions (US). A failed check is re-tried from Cloudflare before the site is marked down.">US + Cloudflare</b>checked from</div>
+    </div></div></div>`;
+
+  // Uptime bar with range switch
+  html += `<div class="card sec"><div class="sec-head"><h3>Uptime</h3>
+    <div class="seg" id="page-bar">${["24h", "7d", "90d"].map(k => `<button data-pbar="${k}" class="${pageBar === k ? "on" : ""}">${{ "24h": "24 hours", "7d": "7 days", "90d": "90 days" }[k]}</button>`).join("")}</div></div>
+    ${bar(name, pageBar, { lg: true, daily, full: window.innerWidth >= 700 })}</div>`;
+
+  // Availability table (Better Stack style)
+  const cut24 = Math.floor(now / 1000) - 86400;
+  const win = [
+    ["Last 24 hours", merge((data.buckets[name] || []).filter(x => x[0] >= cut24)), now - 86400000],
+    ["Last 7 days", merge(data.week[name] || []), now - 7 * 86400000],
+    ["Last 30 days", merge(daily.filter(x => x[0] >= daysAgoKey(30))), now - 30 * 86400000],
+    ["Last 90 days", merge(daily.filter(x => x[0] >= daysAgoKey(90))), now - 90 * 86400000],
+    ["Last 365 days", merge(daily), now - 365 * 86400000],
+  ];
+  const firstDay = daily.length ? daily[0][0] : null;
+  html += `<div class="card sec"><div class="sec-head"><h3>Availability</h3><span class="small faint">Downtime is counted in ${CHECK_EVERY_MIN}-minute checks; maintenance windows don't count.${firstDay ? ` History from ${esc(firstDay)}.` : ""}</span></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Period</th><th class="r">Uptime</th><th class="r">Downtime</th><th class="r">Incidents</th><th class="r">Longest</th><th class="r">Avg response</th></tr></thead><tbody>
+    ${win.map(([label, m, fromMs]) => {
+      const inLog = fromMs >= now - INCIDENT_LOG_DAYS * 86400000, s = incStats(name, fromMs);
+      return `<tr><td>${label}</td><td class="r"><b class="${m.uptime != null && m.uptime < 99.9 ? "t-down" : m.uptime != null ? "t-up" : ""}">${pct(m.uptime)}</b></td>
+        <td class="r">${m.checks ? (m.down ? "≈ " + dur(m.downMin * 60000) : "none") : "—"}</td>
+        <td class="r">${inLog ? s.n : `<span class="faint" title="The incident log keeps ${INCIDENT_LOG_DAYS} days">${s.n}+</span>`}</td>
+        <td class="r">${s.n ? dur(s.longest) : "—"}</td><td class="r">${fmtMs(m.avg)}</td></tr>`;
+    }).join("")}</tbody></table></div>
+    ${(() => { const s = incStats(name, now - INCIDENT_LOG_DAYS * 86400000); return s.n ? `<div class="statline"><div><b>${dur(s.mttr)}</b>average time to recover</div><div><b>${dur((INCIDENT_LOG_DAYS * 86400000 - s.total) / s.n)}</b>average time between incidents</div><div><b>${s.n}</b>incidents in ${INCIDENT_LOG_DAYS} days</div></div>` : ""; })()}
+  </div>`;
+
+  // Response time chart
+  const ranges = { "1h": ["Last hour", 3600000], "24h": ["24 hours", 86400000], "7d": ["7 days", 7 * 86400000], "30d": ["30 days", 30 * 86400000], "90d": ["90 days", 90 * 86400000] };
+  const [, spanMs] = ranges[pageChart];
+  let series, from, to, stats;
+  if (pageChart === "30d" || pageChart === "90d") {
+    const days = spanMs / 86400000;
+    from = Date.parse(daysAgoKey(days - 1) + "T00:00:00Z"); to = from + days * 86400000;
+    series = seriesFromRows(daily, from, to, 86400000);
+    const m = merge(daily.filter(x => x[0] >= daysAgoKey(days - 1)));
+    stats = { avg: m.avg, min: m.min, max: m.max, p95: null, n: m.checks };
+  } else {
+    const size = { "1h": 5 * 60000, "24h": 30 * 60000, "7d": 3600000 }[pageChart];
+    to = Math.ceil(now / size) * size; from = to - spanMs;
+    series = seriesFromChecks(checks, from, to, size);
+    const ms = checks.filter(c => c[0] * 1000 >= from && c[1] === "UP" && c[2] != null).map(c => c[2]);
+    stats = { avg: ms.length ? ms.reduce((a, v) => a + v, 0) / ms.length : null, min: ms.length ? Math.min(...ms) : null,
+              max: ms.length ? Math.max(...ms) : null, p95: percentile(ms, 95), n: checks.filter(c => c[0] * 1000 >= from).length };
+  }
+  html += `<div class="card sec"><div class="sec-head"><h3>Response time</h3>
+    <div class="seg" id="page-chart">${Object.entries(ranges).map(([k, [l]]) => `<button data-pchart="${k}" class="${pageChart === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    ${detail || pageChart === "30d" || pageChart === "90d" ? chartSlot({ series, from, to, height: 190, maint: maintWindows(name) }) : `<div class="chart-empty">Loading checks…</div>`}
+    <div class="statline"><div><b>${fmtMs(stats.avg)}</b>average</div><div><b>${fmtMs(stats.min)}</b>fastest</div><div><b>${fmtMs(stats.max)}</b>slowest</div>
+      <div><b>${fmtMs(stats.p95)}</b>95th percentile${stats.p95 == null ? " (7 days max)" : ""}</div><div><b>${stats.n || "—"}</b>checks</div></div>
+    <div class="small faint" style="margin-top:6px">Shaded band = fastest to slowest in each period. Red marks = failed checks. Blue = maintenance.</div></div>`;
+
+  // Domain & SSL + maintenance
+  const dayPill = d => isNaN(d) ? "" : `<span class="pill ${d <= 7 ? "crit" : d <= 30 ? "warn" : "ok"}">${d} days</span>`;
+  const ssl = parseInt(r["SSL Days Left"]), dom = parseInt(r["Domain Days Left"]);
+  const upcoming = maintWindows(name).filter(w => w.e > now).sort((a, b) => a.s - b.s);
+  html += `<div class="grid2 sec">
+    <div class="card"><div class="sec-head"><h3>Domain &amp; SSL</h3></div>
+      <div class="kv"><span class="muted">SSL certificate expires</span><span>${esc(r["SSL Expiry Date"] || "—")} ${dayPill(ssl)}</span></div>
+      <div class="kv"><span class="muted">SSL issued by</span><span>${esc(r["SSL Issuer"] || "—")}</span></div>
+      <div class="kv"><span class="muted">Domain expires</span><span>${esc(r["Domain Expiry Date"] || "—")} ${dayPill(dom)}</span></div>
+      <div class="kv"><span class="muted">Domain</span><span>${esc(hostOf(url).replace(/^www\./, ""))}</span></div>
+    </div>
+    <div class="card"><div class="sec-head"><h3>Maintenance</h3></div>
+      ${upcoming.length ? upcoming.map(w => `<div class="kv"><span>${fmtDT(w.s)} → ${fmtDT(w.e)}${w.note ? `<br><span class="muted small">${esc(w.note)}</span>` : ""}</span>
+        <span class="pill maint">${w.s <= now ? "Now" : "Planned"}</span></div>`).join("")
+        : `<div class="small muted">Nothing planned. Add a window in the Sheet's Maintenance tab to pause alerts for this site.</div>`}
+    </div></div>`;
+
+  // Incident table
+  const inc = incidents().filter(i => i.name === name);
+  html += `<div class="card sec"><div class="sec-head"><h3>Incidents <span class="faint small">(last ${INCIDENT_LOG_DAYS} days)</span></h3>
+      ${inc.length ? `<button class="btn" id="csv">Download CSV</button>` : ""}</div>
+    ${inc.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Status</th><th>Started</th><th>Resolved</th><th class="r">Duration</th><th>Cause</th></tr></thead><tbody>
+      ${inc.map(i => `<tr><td><span class="badge ${i.end ? "off" : "on"}">${i.end ? "Resolved" : "Ongoing"}</span></td><td>${fmtDT(i.start)}</td>
+        <td>${i.end ? fmtDT(i.end) : "—"}</td><td class="r">${dur((i.end || now) - i.start)}</td><td class="muted">${esc(i.detail || "")}</td></tr>`).join("")}
+    </tbody></table></div>` : `<div class="small muted">No incidents in the last ${INCIDENT_LOG_DAYS} days.</div>`}</div>`;
+  return html;
+}
+
+function downloadCsv(name) {
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const rows = [["Site", "Status", "Start (UTC)", "End (UTC)", "Duration (min)", "Cause"]].concat(
+    incidents().filter(i => i.name === name).map(i => [name, i.end ? "Resolved" : "Ongoing", i.start.toISOString(), i.end ? i.end.toISOString() : "",
+      Math.round(((i.end || Date.now()) - i.start) / 60000), i.detail || ""]));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(",")).join("\r\n")], { type: "text/csv" }));
+  a.download = `${name.replace(/[^\w-]+/g, "-")}-incidents.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------- incidents page ----------
+function viewIncidents() {
+  const q = query.trim().toLowerCase();
+  const list = incidents().filter(i => !q || i.name.toLowerCase().includes(q));
+  let html = `<a class="back" href="#/">← All monitors</a><div class="toolbar"><h3 style="margin:0">Incidents <span class="faint small">(last ${INCIDENT_LOG_DAYS} days)</span></h3>
+    <span class="grow"></span><input class="search" id="search" placeholder="Filter by site…  /" value="${esc(query)}"></div>`;
+  if (!list.length) return html + `<div class="list"><div class="state">No incidents${q ? " match" : ` in the last ${INCIDENT_LOG_DAYS} days`}.</div></div>`;
+  let body = "", lastDay = "";
   list.forEach(i => {
-    const day = ukFmt(i.start, { weekday: "short", day: "numeric", month: "long", year: "numeric" });
-    if (day !== lastDay) { html += `<div class="incident-day">${day}</div>`; lastDay = day; }
-    const ongoing = !i.end;
-    html += `<div class="incident-row">
-      <div class="incident-icon" style="background:${ongoing ? "var(--down)" : "var(--text-faint)"}">${ongoing ? "!" : "&#10003;"}</div>
-      <div class="incident-main"><div class="incident-name">${esc(i.name)}</div>
-        <div class="incident-time">${ongoing ? `Started ${fmtDateTime(i.start)} &mdash; still down` : `${fmtDateTime(i.start)} &rarr; ${fmtDateTime(i.end)}`}
-          &middot; ${fmtDuration((i.end || Date.now()) - i.start)}${i.detail ? " &middot; Cause: " + esc(i.detail) : ""}</div></div>
-      <div class="badge ${ongoing ? "ongoing" : "resolved"}">${ongoing ? "Ongoing" : "Resolved"}</div></div>`;
+    const day = uk(i.start, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    if (day !== lastDay) { body += `<div class="inc-day">${day}</div>`; lastDay = day; }
+    const on = !i.end;
+    body += `<div class="inc-row"><span class="dot ${on ? "down" : "stale"}"></span>
+      <div class="inc-main"><a class="name" href="${siteHref(i.name)}">${esc(i.name)}</a>
+        <div class="small muted">${on ? `Started ${fmtDT(i.start)}, still down` : `${fmtDT(i.start)} → ${fmtDT(i.end)}`} · ${dur((i.end || Date.now()) - i.start)}${i.detail ? " · " + esc(i.detail) : ""}</div></div>
+      <span class="badge ${on ? "on" : "off"}">${on ? "Ongoing" : "Resolved"}</span></div>`;
   });
-  el.innerHTML = `<div class="list">${html}</div>`;
+  return html + `<div class="list">${body}</div>`;
 }
+
+// ---------- router / render ----------
+function route() {
+  const h = location.hash.replace(/^#\/?/, "");
+  if (h.startsWith("site/")) return { view: "site", name: decodeURIComponent(h.slice(5)) };
+  if (h === "incidents") return { view: "incidents" };
+  return { view: "list" };
+}
+let lastView = "";
+function render() {
+  if (!data) return;
+  const rt = route(), key = rt.view + (rt.name || "");
+  const v = $("view");
+  const focused = document.activeElement && document.activeElement.id === "search";
+  charts.clear();
+  if (rt.view === "site") {
+    const c = siteCache.get(rt.name);
+    v.innerHTML = viewSite(rt.name, c && c.body);
+    if (!c || Date.now() - c.at >= REFRESH_MS) getSite(rt.name).then(() => { if (route().name === rt.name) render(); }).catch(e => { $("note").textContent = "Couldn't load this site's history: " + e.message; });
+    document.title = rt.name + " · Client Site Monitor";
+  } else {
+    v.innerHTML = rt.view === "incidents" ? viewIncidents() : viewList();
+    document.title = "Client Site Monitor";
+  }
+  $("nav-inc").style.display = rt.view === "incidents" ? "none" : "";
+  drawCharts();
+  if (focused) { const s = $("search"); if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }
+  if (key !== lastView) { window.scrollTo(0, 0); lastView = key; }
+}
+
+// one delegated click handler for everything in #view
+$("view").addEventListener("click", e => {
+  const t = e.target.closest("[data-filter],[data-range],[data-pbar],[data-pchart],#csv,.row");
+  if (!t) return;
+  if (t.dataset.filter) { filter = t.dataset.filter; setPref("filter", filter); render(); }
+  else if (t.dataset.range) { range = t.dataset.range; setPref("range", range); render(); }
+  else if (t.dataset.pbar) { pageBar = t.dataset.pbar; render(); }
+  else if (t.dataset.pchart) { pageChart = t.dataset.pchart; render(); }
+  else if (t.id === "csv") downloadCsv(route().name);
+  else if (t.classList.contains("row")) {
+    const el = t.parentElement, name = el.dataset.site, r = data.status.find(x => x["Name"] === name);
+    if (openSites.has(name)) { openSites.delete(name); el.classList.remove("open"); }
+    else { openSites.add(name); el.querySelector(".preview").innerHTML = preview(r, siteState(r)); el.classList.add("open"); drawCharts(); }
+  }
+});
+$("view").addEventListener("input", e => { if (e.target.id === "search") { query = e.target.value; render(); } });
+$("view").addEventListener("change", e => { if (e.target.id === "sort") { sortBy = e.target.value; setPref("sort", sortBy); render(); } });
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && document.activeElement.tagName !== "INPUT") { const s = $("search"); if (s) { e.preventDefault(); s.focus(); } }
+  if (e.key === "Escape" && document.activeElement.id === "search") { query = ""; render(); }
+});
+window.addEventListener("hashchange", render);
+let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(render, 150); });
+
+// theme
+function paintThemeBtn() { $("theme-toggle").textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "Light mode" : "Dark mode"; }
+paintThemeBtn();
+$("theme-toggle").onclick = () => {
+  const t = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", t); localStorage.setItem("dashboardTheme", t); paintThemeBtn(); drawCharts();
+};
+
+// relative times tick every 30s; freshness pill
+function tick() {
+  document.querySelectorAll(".ago[data-t]").forEach(el => { el.textContent = ago(new Date(+el.dataset.t)); });
+  if (!data) return;
+  const gen = new Date(data.generatedAt), mins = (Date.now() - gen) / 60000, f = $("fresh");
+  f.style.display = "";
+  f.className = "fresh" + (mins > 30 ? " dead" : mins > 15 ? " late" : "");
+  f.textContent = (mins > 15 ? "Last update " : "Updated ") + ago(gen);
+  f.title = `Monitor run at ${fmtDT(gen)} UK time. Checks run every ${CHECK_EVERY_MIN} minutes.`;
+}
+setInterval(tick, 30000);
 
 // ---------- load ----------
 function showError(msg) {
-  if (lastGoodLoad) {
-    document.getElementById("refresh-note").textContent = `Couldn't refresh (${msg}) -- showing data from ${fmtDateTime(lastGoodLoad)}.`;
-    return;
-  }
-  const html = `<div class="state error">Couldn't load status data.<br>${esc(msg)}</div>`;
-  document.getElementById("content").innerHTML = html;
-  document.getElementById("incidents-content").innerHTML = html;
+  if (lastGoodLoad) { $("note").textContent = `Couldn't refresh (${msg}). Showing data from ${fmtDT(lastGoodLoad)}.`; return; }
+  $("view").innerHTML = `<div class="list"><div class="state error">Couldn't load status data.<br>${esc(msg)}</div></div>`;
 }
 async function load() {
   try {
-    const res = await fetch(WORKER_URL, { cache: "no-store" });
+    const res = await fetch(`${API}/summary`, { cache: "no-store" });
     const body = await res.json().catch(() => ({}));
     if (!res.ok || body.error) return showError(body.error || "HTTP " + res.status);
-    data = body;
-    renderMonitors();
-    renderIncidents();
-    lastGoodLoad = new Date();
-    document.getElementById("refresh-note").textContent = "";
-    document.getElementById("footer").textContent =
-      `Data from the monitor run at ${fmtDateTime(new Date(data.generatedAt))}. Checks run every 5 minutes; this page refreshes every minute.`;
-  } catch (e) {
-    showError(e.message || String(e));
-  }
+    data = body; lastGoodLoad = new Date(); $("note").textContent = "";
+    const rt = route();
+    if (rt.view === "site") siteCache.delete(rt.name);   // refresh its history too
+    render(); tick();
+    $("footer").textContent = `Checks run every ${CHECK_EVERY_MIN} minutes from GitHub Actions; failures are re-checked from Cloudflare before a site is marked down. This page refreshes every minute.`;
+  } catch (e) { showError(e.message || String(e)); }
 }
+$("view").innerHTML = `<div class="list">${'<div class="skel"></div>'.repeat(8)}</div>`;
 load();
 setInterval(load, REFRESH_MS);
 </script>
