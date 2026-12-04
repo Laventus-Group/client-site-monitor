@@ -1,0 +1,34 @@
+name: Deploy dashboard
+
+# Publishes index.html to the Cloudflare Pages project (client-site-monitor-9ck)
+# whenever it changes on main. Only the dashboard page is uploaded.
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect the files to publish
+        run: mkdir dist && cp index.html dist/
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: 47d8a7f1d4f7764848f408a24b79013c
+          command: >-
+            pages deploy dist --project-name client-site-monitor-9ck --branch main
+            --commit-hash ${{ github.sha }} --commit-dirty=true
